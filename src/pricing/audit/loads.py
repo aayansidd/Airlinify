@@ -8,6 +8,25 @@ from pathlib import Path
 from src.pricing.data.loads import LoadObservation
 
 
+def scenario_opening(path: Path, route: str, flight_id: str, scenario: str, profile: str,
+                     estimate: LoadObservation | None = None) -> LoadObservation | None:
+    """Read or atomically append one estimate per flight, scenario and configuration version."""
+    identity = (route, flight_id, scenario, profile)
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        if estimate is not None:
+            db.execute(
+                """INSERT OR IGNORE INTO scenario_openings
+                (route, flight_id, scenario, profile, load_asof_ts, seats_sold, capacity) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (*identity, estimate.load_asof_ts.isoformat(), estimate.seats_sold, estimate.capacity),
+            )
+        row = db.execute("SELECT load_asof_ts, seats_sold, capacity FROM scenario_openings WHERE route=? AND flight_id=? AND scenario=? AND profile=?",
+                         identity).fetchone()
+    if row is None:
+        return None
+    ts, sold, capacity = row
+    return LoadObservation(sold, capacity, sold / capacity, "simulated", datetime.fromisoformat(ts), simulation_scenario=scenario)
+
+
 def saved_loads(path: Path, route: str | None = None, flight_id: str | None = None) -> list[dict]:
     """Read append-only records newest first, including analyst attribution."""
     if not path.is_file():

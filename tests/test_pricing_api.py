@@ -67,9 +67,18 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert advice["simulated_bookings"]["is_simulated"]
         assert 0 < advice["simulated_bookings"]["recommended"] <= advice["simulated_bookings"]["capacity"]
         assert advice["seat_factor"]["source"] == "simulated"
+        assert advice["seat_factor"]["simulation_scenario"] == "baseline"
         assert advice["simulated_bookings"]["recommended_departure_seat_factor"] >= advice["seat_factor"]["value"]
         load_url = f"/load?flight_id={advice['flight_id']}&origin=ISB&destination=KHI"
         assert client.get(load_url).json()["history"][0]["value"] == advice["seat_factor"]["value"]
+        stress = client.post("/recommend", json={**body, "simulation_scenario": "stress_test"}).json()
+        assert stress["seat_factor"]["simulation_scenario_label"] == "Stress test"
+        assert stress["simulated_bookings"]["simulation_scenario"] == "stress_test"
+        assert client.get(load_url + "&simulation_scenario=stress_test").json()["current"]["value"] == stress["seat_factor"]["value"]
+        assert client.get(load_url).json()["current"]["value"] == advice["seat_factor"]["value"]
+        grid = client.get("/recommendation-behaviour").json()
+        assert len(grid["cases"]) == 84
+        assert all(grid["floor"] <= case["recommended_price"] <= grid["ceiling"] for case in grid["cases"])
         assert client.post("/recommend", json={**body, "airline": "Airblue"}).status_code == 403
         assert client.post("/recommend", json={**body, "fare_class": "30kg"}).status_code == 404
         history = client.get("/price-history" + day + "&flight_id=2026-12-05_19:00:00_PK-301&fare_class=nil")
@@ -127,6 +136,7 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert client.post("/load", json={**entry_load, "seats_sold": 72, "capacity": 120, "as_of_ts": "2026-11-28T13:30:00"}).status_code == 201
         actual = client.post("/recommend", json=body).json()["seat_factor"]
         assert (actual["source"], actual["value"], actual["seats_remaining"], actual["is_simulated"]) == ("manual", .6, 48, False)
+        assert client.post("/recommend", json={**body, "simulation_scenario": "stress_test"}).json()["seat_factor"] == actual
         assert {row["source"] for row in client.get(load_url).json()["history"]} == {"manual", "simulated"}
         assert client.post("/recommend", json={**body, "seat_factor": .52}).json()["seat_factor"]["value"] == .52
         assert client.post("/recommend", json=body).json()["seat_factor"]["value"] == .6

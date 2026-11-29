@@ -13,7 +13,7 @@ from src.pricing.audit.log import AUDIT_PATH
 from src.pricing.data.clean import LONG_PATH, _write_text, data_summary, read_fares
 from src.pricing.models.fare_model import MODEL_PATH
 from src.pricing.models.load_features import REAL_FEATURE, attach_real_loads
-from src.pricing.recommend.service import FareQuote, latest_options, prepare_quote
+from src.pricing.recommend.service import FareQuote, prepare_quote, representative_fares
 from src.pricing.sim.demand import SimulatorSettings, simulated_draws
 
 POLICIES = ("keep_current", "match_lowest", "market_index", "time_based")
@@ -90,14 +90,10 @@ def eligible_quotes(data: pd.DataFrame, model: dict, settings: PricingConfig) ->
         data = attach_real_loads(data, settings, AUDIT_PATH)
     own = data.loc[
         data["airline"].eq(settings.client_airline) & data["is_domestic_direct"]
-        & data["price_pkr"].gt(0) & data["fare_class"].ne("unknown")
     ]
-    per_route = [latest_options(group) for _, group in own.groupby(["origin", "destination"])]
-    if not per_route:
+    flights = representative_fares(own)
+    if flights.empty:
         raise ValueError(f"No priced observations for {settings.client_airline}.")
-    flights = pd.concat(per_route).assign(preferred=lambda frame: frame["fare_class"].eq("nil")).sort_values(
-        ["origin", "destination", "flight_id", "preferred", "fare_class"], ascending=[True, True, True, False, True],
-    ).drop_duplicates(["origin", "destination", "flight_id"])
     return [
         prepare_quote(
             data, model, settings, origin=row.origin, destination=row.destination, airline=row.airline,

@@ -19,18 +19,19 @@ from src.pricing.data.clean import LONG_PATH, _write_text, data_summary, read_fa
 from src.pricing.data.loads import LoadObservation, load_rows
 from src.pricing.models.fare_model import MODEL_PATH
 from src.pricing.recommend.baselines import baseline_prices
-from src.pricing.recommend.seat_factor import complete_load, demand_profile, seat_factor_price, select_real, simulated_opening
-from src.pricing.recommend.service import FareQuote
+from src.pricing.recommend.seat_factor import complete_load, demand_profile, expected_factor, pace_class, seat_factor_price, select_real, simulated_opening
+from src.pricing.recommend.service import FareQuote, seat_factor_advice
 from src.pricing.rl.policy import (
-    COMPARISON_POLICIES, POLICY_LABELS, Q_TABLE_PATH, SERVEABLE_RULES, STUDY_PATH, STUDY_VERSION, qualifies, study_settings_hash,
+    COMPARISON_POLICIES, POLICY_LABELS, Q_TABLE_PATH, SERVEABLE_RULES, STUDY_PATH, STUDY_VERSION, qualifies, scenario_path, study_settings_hash,
 )
 from src.pricing.rl.qlearn import greedy_action, train_q_table
 from src.pricing.sim.demand import SimulatorSettings, simulated_draws
 from src.pricing.sim.env import PRICE_CHANGES, PricingEnv
 from src.pricing.sim.evaluate import eligible_quotes, sensitivity_variants
+from src.pricing.sim.scenarios import DEFAULT_SCENARIO, SCENARIO_LABELS, SimulationScenario
 
-REPORT_PATH = Path("reports/seat_factor_results.md")
-PLOT_PATH = Path("reports/seat_factor_policy_comparison.png")
+REPORT_PATH = Path("reports/seat_factor_variation.md")
+PLOT_PATH = Path("reports/seat_factor_variation.png")
 CAPACITY_PATH = Path("reports/pia_capacity_needed.csv")
 MULTIPLIERS = tuple(percent / 100 for percent in range(70, 151, 5))
 
@@ -161,89 +162,91 @@ def _partition(quotes: list[FareQuote]) -> dict:
             "earliest_lead_days": min(days), "longest_lead_days": max(days)}
 
 
-def _report(study: dict) -> str:
-    served = "q_learning" if study["eligible"] else study["best_serving_baseline"]
-    heldout = study["partitions"]["heldout"]
+def _distribution(quotes: list[FareQuote], openings: dict, config: PricingConfig) -> dict:
+    samples = [(quote, openings[(quote.route, quote.identity)].seat_factor)
+               for quote in quotes if openings[(quote.route, quote.identity)].load_source == "simulated"]
+    paces = [pace_class(factor - expected_factor(quote.days, config.seat_factor), config.seat_factor.pace_threshold)
+             for quote, factor in samples]
+    actions = [seat_factor_advice(quote, quote.days, factor, config)["action"] for quote, factor in samples]
+    buckets = []
+    for low, high in ((0, 7), (7, 14), (14, 21), (21, 30), (30, np.inf)):
+        values = [factor for quote, factor in samples if low <= quote.days < high]
+        if values:
+            buckets.append({"label": f"{low}–<{high}" if high < np.inf else "30+", "flights": len(values),
+                            "min": min(values), "median": float(np.median(values)), "max": max(values)})
+    return {"flights": len(samples), "paces": {name: paces.count(name) for name in ("ahead", "on_pace", "behind")}, "buckets": buckets,
+            "seat_factor_actions": {name: actions.count(name) for name in ("decrease", "hold", "increase")}}
+
+
+def _served(study: dict) -> str:
+    return "q_learning" if study["eligible"] else study["best_serving_baseline"]
+
+
+def _report(studies: dict, config: PricingConfig) -> str:
+    baseline = studies[DEFAULT_SCENARIO]
+    held = baseline["partitions"]["heldout"]
     lines = [
-        f"# {study['client_airline']} seat-factor policy comparison", "",
-        f"**Advisory policy: {POLICY_LABELS[served]}.** "
-        + ("Q-learning beat every comparator under all three demand settings." if study["eligible"]
-           else "Q-learning failed the promotion requirement to beat every comparator under all three demand settings."), "",
-        "| Simulated split | Flight options | Departure range | Episodes |", "| --- | ---: | --- | ---: |",
+        f"# {config.client_airline} seat-factor variation", "",
+        f"**Default advisory policy · {POLICY_LABELS[_served(baseline)]}.** The results come from {baseline['heldout_episodes']:,} matched Simulated runs per condition "
+        f"on {held['flights']} held-out flights departing {held['start']} to {held['end']}.", "",
+        "Opening bookings use a seeded flight effect, weekend and configured peak effects, correlated daily shocks and a logistic response to fare divided by market reference. "
+        f"The representative listed fare and market median at the first quote stand in for the unavailable earlier price path. The run used {len(config.seat_factor.opening_demand.peak_dates)} configured peak dates. "
+        "Price premiums can depress occupancy even close to departure. These mixes are hypothetical.", "",
+        f"The expected curve is independent. The existing ±{100 * config.seat_factor.pace_threshold:g} percentage-point band is retained because the baseline replay produces all three pace classes.", "",
+        "| Simulated scenario | Flights | Ahead | On pace | Behind | Seat-factor rule decreases / holds / increases |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for name, group in study["partitions"].items():
-        label = "Held out" if name == "heldout" else name.capitalize()
-        lines.append(f"| {label} | {group['flights']} | {group['start']} to {group['end']} | {study[f'{name}_episodes']:,} |")
+    for scenario, study in studies.items():
+        summary = study["opening_distribution"]
+        counts = [f"{count} ({count / summary['flights']:.1%})" if summary["flights"] else "—" for count in summary["paces"].values()]
+        actions = " / ".join(map(str, summary["seat_factor_actions"].values()))
+        lines.append(f"| {SCENARIO_LABELS[scenario]} | {summary['flights']} | {' | '.join(counts)} | {actions} |")
+    lines += ["", "| Simulated scenario | Days out | Flights | Min seat factor | Median | Max |", "| --- | --- | ---: | ---: | ---: | ---: |"]
+    for scenario, study in studies.items():
+        for bucket in study["opening_distribution"]["buckets"]:
+            lines.append(f"| {SCENARIO_LABELS[scenario]} | {bucket['label']} | {bucket['flights']} | {bucket['min']:.1%} | "
+                         f"{bucket['median']:.1%} | {bucket['max']:.1%} |")
+    lines += ["", "## Held-out policy winners", "", "| Simulated scenario | Sensitivity | Winner | Mean Simulated revenue (PKR) | Advisory at configured sensitivity |",
+              "| --- | --- | --- | ---: | --- |"]
+    for scenario, study in studies.items():
+        for variant in study["variants"]:
+            winner = max(variant["policies"], key=lambda row: row["mean_revenue"])
+            lines.append(f"| {SCENARIO_LABELS[scenario]} | {variant['label']} | {POLICY_LABELS[winner['policy']]} | "
+                         f"{winner['mean_revenue']:,.0f} | {POLICY_LABELS[_served(study)]} |")
     lines += [
-        "", "Each flight contributes one baggage option, preferring no checked baggage. The held-out departures are also outside "
-        "the fare model's training dates. Each policy sees the same seeded arrival and rival-price paths in each condition. "
-        "The first decision uses the observed rival reference if available. The remaining days use seeded model-based rival prices. "
-        "Future bookings start at the latest eligible scrape. Opening seats use real readings available as of that scrape or a seeded Poisson replay of the assumed booking curve. "
-        f"Held-out opening sources: {', '.join(f'{source} {count}' for source, count in study['heldout_opening_sources'].items())}. "
-        f"Held-out booking windows ranged from {heldout['earliest_lead_days']:.1f} to {heldout['longest_lead_days']:.1f} days. "
-        "Long windows and the assumed arrival rates can lead to near-full simulated flights.", "",
-        f"The fixed rule searches {MULTIPLIERS[0]:.2f}× to {MULTIPLIERS[-1]:.2f}× in 0.05× steps on the tuning flights; "
-        f"it selected **{study['fixed_multiplier']:.2f}× of the initial listed fare**. It holds that bounded price through departure. "
-        "Random is a control. If the Q-learning policy fails the comparison, the best deterministic baseline is served.", "",
-        "Tabular Q-learning estimates the value of each price action from lead time, seat factor, booking pace, price versus the median, "
-        "and weekday. The seat-factor rule uses those booking signals and the public market position. Daily reward is simulated ticket revenue on new bookings. Guardrails apply to all tested quotes; "
-        "the advisory API offers the first price only and requires analyst review.", "",
-        "Mean revenue is simulated ticket receipts per episode, before expenses. SD describes spread across episodes. "
-        "Load is simulated seats sold divided by capacity, averaged over episodes. The paired win rate is the share of the same "
-        "episodes where Q-learning earned strictly more than the strongest comparator for that sensitivity.", "",
+        "", "Opening seats are held fixed within each scenario while future price sensitivity varies. The same sampled flights and seeded future market paths are shared across policies. "
+        "Timely DCS or Manual readings take priority. The flat multiplier is retuned on separate flights within each scenario. "
+        "Q-learning has seat factor and pace in its state and was retrained for each scenario. It serves only if it beats all comparators at all three sensitivities. "
+        "Random is a control. Guardrails apply throughout. Revenue counts simulated receipts on new bookings before expenses.", "",
+        "[Simulated policy plot](seat_factor_variation.png) · [Behaviour test](recommendation_behaviour.md) · [Previous Phase 6.5 comparison](seat_factor_results.md)", "",
     ]
-    for variant in study["variants"]:
-        lines += [
-            f"## Simulated {variant['label']}", "",
-            "| Policy | Mean Simulated revenue (PKR) | Simulated revenue SD (PKR) | Mean Simulated seats | Mean Simulated load |",
-            "| --- | ---: | ---: | ---: | ---: |",
-        ]
-        for row in sorted(variant["policies"], key=lambda item: -item["mean_revenue"]):
-            lines.append(f"| {POLICY_LABELS[row['policy']]} | {row['mean_revenue']:,.0f} | {row['std_revenue']:,.0f} | "
-                         f"{row['mean_seats']:.1f} | {row['mean_load_factor']:.1%} |")
-        lift_pct = f" ({variant['lift_pct']:+.2f}%)" if variant["lift_pct"] is not None else ""
-        lines += ["", f"Best Simulated policy: **{POLICY_LABELS[variant['winner']]}**. "
-                  f"Q-learning versus {POLICY_LABELS[variant['best_baseline']]}: "
-                  f"**PKR {variant['lift_pkr']:+,.0f}{lift_pct}** in mean Simulated revenue; "
-                  f"Simulated paired win rate **{variant['paired_win_rate']:.1%}**.", ""]
-    lines += [
-        "[Simulated performance and sensitivity plots](seat_factor_policy_comparison.png) · [Demand diagnostics](seat_factor_curve.md) · [Flights needing actual capacities](pia_capacity_needed.csv)", "",
-        "Results depend on the given PIA routes, held-out flights, configured capacity, and the hypothetical booking response. "
-        "Public listings provide no actual sales, demand or seat inventory. `150` is the default capacity assumption. Supply exact capacities by route and flight ID when possible. "
-        "Phase 6 remains documented separately in [its original report](rl_results.md).", "",
-    ]
+    for scenario, study in studies.items():
+        for variant in study["variants"]:
+            lines += [f"### {SCENARIO_LABELS[scenario]} · {variant['label']}", "",
+                      "| Policy | Mean Simulated revenue (PKR) | Simulated revenue SD | Mean Simulated seats at departure | Mean Simulated seat factor |",
+                      "| --- | ---: | ---: | ---: | ---: |"]
+            for row in sorted(variant["policies"], key=lambda item: -item["mean_revenue"]):
+                policy = POLICY_LABELS[row["policy"]]
+                if row["policy"] == "fixed_multiplier":
+                    policy += f" ({study['fixed_multiplier']:.2f}×)"
+                lines.append(f"| {policy} | {row['mean_revenue']:,.0f} | {row['std_revenue']:,.0f} | {row['mean_seats']:.1f} | {row['mean_load_factor']:.1%} |")
+            lines.append("")
     return "\n".join(lines)
 
 
-def _plot(study: dict) -> Figure:
-    figure = Figure(figsize=(11, 4.5), layout="constrained")
-    revenue, sensitivity = figure.subplots(1, 2)
-    variants = study["variants"]
-    ranking = sorted(variants[0]["policies"], key=lambda row: row["mean_revenue"])
-    revenue.barh([POLICY_LABELS[row["policy"]] for row in ranking], [row["mean_revenue"] / 1e6 for row in ranking],
-                 color=["#187c6a" if row["policy"] == "q_learning" else "#7296ac" for row in ranking])
-    revenue.set(xlabel="Mean Simulated revenue (million PKR)", title="Held-out policy comparison")
-    sensitivity.barh([variant["label"] for variant in variants], [variant["lift_pkr"] / 1e3 for variant in variants],
-                     color=["#187c6a" if variant["lift_pkr"] > 0 else "#bd6c55" for variant in variants])
-    sensitivity.axvline(0, color="#40515b", linewidth=0.8)
-    sensitivity.set(xlabel="Mean Simulated revenue gap (thousand PKR)", title="Q-learning vs. best comparator")
+def _plot(studies: dict) -> Figure:
+    figure = Figure(figsize=(13, 4.5), layout="constrained")
+    axes = figure.subplots(1, len(studies), sharex=True)
+    for axis, (scenario, study) in zip(axes, studies.items(), strict=True):
+        ranking = sorted(study["variants"][0]["policies"], key=lambda row: row["mean_revenue"])
+        axis.barh([POLICY_LABELS[row["policy"]] for row in ranking], [row["mean_revenue"] / 1e6 for row in ranking],
+                  color=["#187c6a" if row["policy"] == _served(study) else "#7296ac" for row in ranking])
+        axis.set(xlabel="Mean Simulated revenue (million PKR)", title=SCENARIO_LABELS[scenario])
     return figure
 
 
-def train_and_evaluate() -> dict:
-    """Publish a reproducible policy study and its exact Q-table with provenance."""
-    config = load_config()
-    sim = demand_profile(config)
-    fares = read_fares()
-    model = joblib.load(MODEL_PATH)
-    provenance = data_summary(fares, LONG_PATH)
-    metadata = model["metadata"]
-    if metadata.get("data_hash") != provenance["data_hash"]:
-        raise ValueError("The fare model predates the archive. Run scripts/refresh_data.py --retrain first.")
-    cutoff = date.fromisoformat(metadata["split"]["departure_cutoff"])
-    quotes = eligible_quotes(fares, model, config)
-    train, tune, heldout = split_quotes(quotes, cutoff)
-    openings, unresolved = evaluation_openings(quotes, config, sim, fares)
+def _train_scenario(config, sim, partitions, quotes, openings, metadata, scenario) -> dict:
+    train, tune, heldout = partitions
     train_seed, action_seed, tuning_seed, test_seed = np.random.SeedSequence(sim.seed).spawn(4)
     table = train_q_table(_training_episodes(train, config, sim, train_seed, openings), config.rl, np.random.default_rng(action_seed))
     multiplier = _tune_multiplier(tune, config, sim, tuning_seed, openings)
@@ -253,27 +256,50 @@ def train_and_evaluate() -> dict:
     table_data = contents.getvalue()
     study = {
         "study_version": STUDY_VERSION, "client_airline": config.client_airline, "is_simulated": True,
-        "model_version": metadata["model_version"], "data_hash": provenance["data_hash"], "settings_hash": study_settings_hash(config),
+        "simulation_scenario": scenario, "simulation_scenario_label": SCENARIO_LABELS[scenario],
+        "model_version": metadata["model_version"], "data_hash": metadata["data_hash"], "settings_hash": study_settings_hash(config),
         "q_table_sha256": hashlib.sha256(table_data).hexdigest(), "seed": sim.seed,
         "fixed_multiplier": multiplier, "best_serving_baseline": variants[0]["best_serving_baseline"],
         "eligible": qualifies(variants), "variants": variants,
         "partitions": {"training": _partition(train), "tuning": _partition(tune), "heldout": _partition(heldout)},
         "heldout_opening_sources": pd.Series([openings[(q.route, q.identity)].load_source for q in heldout]).value_counts().to_dict(),
+        "opening_distribution": _distribution(quotes, openings, config),
         **config.rl.model_dump(include={"training_episodes", "tuning_episodes", "heldout_episodes"}),
     }
-    Q_TABLE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=Q_TABLE_PATH.parent) as directory:
-        staged = Path(directory) / Q_TABLE_PATH.name
+    table_path = scenario_path(Q_TABLE_PATH, scenario)
+    table_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=table_path.parent) as directory:
+        staged = Path(directory) / table_path.name
         staged.write_bytes(table_data)
-        staged.replace(Q_TABLE_PATH)
-    _write_text(REPORT_PATH, _report(study))
-    _write_text(CAPACITY_PATH, pd.DataFrame(unresolved, columns=["route", "flight_id", "departure_pkt", "flight_code"]).to_csv(index=False))
-    _plot(study).savefig(PLOT_PATH, dpi=140)
-    _write_text(STUDY_PATH, json.dumps(study, indent=2))
+        staged.replace(table_path)
+    _write_text(scenario_path(STUDY_PATH, scenario), json.dumps(study, indent=2))
     return study
 
 
-def evaluation_openings(quotes: list[FareQuote], config: PricingConfig, sim: SimulatorSettings, fares: pd.DataFrame) -> tuple[dict, list[dict]]:
+def train_and_evaluate() -> dict:
+    """Train each scenario with independent artifacts using the same matched episode seeds."""
+    config = load_config()
+    sim = demand_profile(config)
+    fares = read_fares()
+    metadata_model = joblib.load(MODEL_PATH)
+    provenance = data_summary(fares, LONG_PATH)
+    metadata = metadata_model["metadata"]
+    if metadata.get("data_hash") != provenance["data_hash"]:
+        raise ValueError("The fare model predates the archive. Run scripts/refresh_data.py --retrain first.")
+    quotes = eligible_quotes(fares, metadata_model, config)
+    partitions = split_quotes(quotes, date.fromisoformat(metadata["split"]["departure_cutoff"]))
+    studies = {}
+    for scenario in SCENARIO_LABELS:
+        openings, unresolved = evaluation_openings(quotes, config, sim, fares, scenario)
+        studies[scenario] = _train_scenario(config, sim, partitions, quotes, openings, metadata, scenario)
+    _write_text(REPORT_PATH, _report(studies, config))
+    _write_text(CAPACITY_PATH, pd.DataFrame(unresolved, columns=["route", "flight_id", "departure_pkt", "flight_code"]).to_csv(index=False))
+    _plot(studies).savefig(PLOT_PATH, dpi=140)
+    return studies
+
+
+def evaluation_openings(quotes: list[FareQuote], config: PricingConfig, sim: SimulatorSettings, fares: pd.DataFrame,
+                        scenario: SimulationScenario = DEFAULT_SCENARIO) -> tuple[dict, list[dict]]:
     """Resolve only readings available by each historical quote, with no future information."""
     groups = fares.loc[fares["airline"].eq(config.client_airline)].groupby(["origin", "destination", "flight_id"])
     saved: dict[tuple[str, str], list[LoadObservation]] = {}
@@ -286,7 +312,7 @@ def evaluation_openings(quotes: list[FareQuote], config: PricingConfig, sim: Sim
         records = [*load_rows(group, before=quote.as_of), *(x for x in saved.get(key, []) if x.load_asof_ts <= quote.as_of)]
         capacity = sim.seats(config.client_airline, quote.identity, quote.route)
         real = select_real(records, capacity)
-        openings[key] = complete_load(real, capacity) if real else simulated_opening(quote, capacity, config, sim)
+        openings[key] = complete_load(real, capacity) if real else simulated_opening(quote, capacity, config, sim, scenario)
         if not (real and real.capacity is not None) and sim.capacity_override(config.client_airline, quote.identity, quote.route) is None:
             unknown_capacity.append({"route": quote.route, "flight_id": quote.identity, "departure_pkt": quote.departure.isoformat(),
                                      "flight_code": group.iloc[0]["flight_code"]})

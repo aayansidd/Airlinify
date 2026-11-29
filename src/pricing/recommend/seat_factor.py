@@ -1,13 +1,15 @@
 """Flight-wide seat factor, booking pace and bounded pricing rules."""
 
-import hashlib
 from collections.abc import Iterable
+from dataclasses import replace
 
 import numpy as np
 
 from src.pricing.config import PricingConfig, SeatFactorSettings
 from src.pricing.data.loads import LoadObservation, REAL_SOURCES
 from src.pricing.sim.demand import SimulatorSettings
+from src.pricing.sim.opening_demand import opening_bookings
+from src.pricing.sim.scenarios import DEFAULT_SCENARIO, SCENARIO_LABELS, SimulationScenario
 
 
 def demand_profile(config: PricingConfig) -> SimulatorSettings:
@@ -38,7 +40,7 @@ def complete_load(reading: LoadObservation, fallback_capacity: int) -> LoadObser
         sold = round(factor * capacity)
     if sold is not None and sold > capacity:
         return reading
-    return LoadObservation(sold, capacity, factor, reading.load_source, reading.load_asof_ts, reading.scraper_seats_left)
+    return replace(reading, seats_sold=sold, capacity=capacity, seat_factor=factor)
 
 
 def select_real(readings: Iterable[LoadObservation], capacity: int) -> LoadObservation | None:
@@ -50,16 +52,11 @@ def select_real(readings: Iterable[LoadObservation], capacity: int) -> LoadObser
     return None
 
 
-def simulated_opening(quote, capacity: int, config: PricingConfig, sim: SimulatorSettings) -> LoadObservation:
-    """Replay bookings from the assumed starting horizon to the flight's current reference time."""
-    seed = int.from_bytes(hashlib.sha256(f"{quote.route}/{quote.identity}".encode()).digest()[:8], "big")
-    days = max(quote.days, max(config.seat_factor.booking_curve))
-    rng = np.random.default_rng([sim.seed, seed])
-    # The assumed curve supplies historical mean bookings in each elapsed interval.
-    lead = [*np.arange(days, quote.days, -1), quote.days]
-    factors = [expected_factor(day, config.seat_factor) for day in lead]
-    sold = min(capacity, int(rng.poisson(np.maximum(0, np.diff(factors)) * capacity).sum()))
-    return LoadObservation(sold, capacity, sold / capacity, "simulated", quote.as_of)
+def simulated_opening(quote, capacity: int, config: PricingConfig, sim: SimulatorSettings,
+                      scenario: SimulationScenario = DEFAULT_SCENARIO) -> LoadObservation:
+    """Replay price-sensitive bookings under the selected assumptions through the observation time."""
+    sold = opening_bookings(quote, capacity, config.seat_factor.opening_demand, sim.seed, scenario)
+    return LoadObservation(sold, capacity, sold / capacity, "simulated", quote.as_of, simulation_scenario=scenario)
 
 
 def seat_factor_view(reading: LoadObservation, capacity: int, days: float, config: PricingConfig, *, capacity_source: str) -> dict:
@@ -71,6 +68,9 @@ def seat_factor_view(reading: LoadObservation, capacity: int, days: float, confi
         "value": value, "seats_sold": completed.seats_sold, "capacity": completed.capacity,
         "seats_remaining": completed.capacity - completed.seats_sold if completed.seats_sold is not None and completed.capacity else None,
         "source": reading.load_source, "is_simulated": reading.load_source == "simulated",
+        "simulation_scenario": reading.simulation_scenario,
+        "simulation_scenario_label": (SCENARIO_LABELS.get(reading.simulation_scenario, "Original Phase 6.5")
+                                      if reading.load_source == "simulated" else None),
         "expected_at_this_point": expected, "pace": pace_class(value - expected, config.seat_factor.pace_threshold) if value is not None else None,
         "as_of_ts": reading.load_asof_ts.isoformat(), "capacity_source": capacity_source,
         "seats_sold_is_estimated": reading.seats_sold is None and completed.seats_sold is not None,

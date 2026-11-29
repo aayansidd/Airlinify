@@ -49,6 +49,7 @@ class LoadObservation:
     load_source: str
     load_asof_ts: datetime
     scraper_seats_left: int | None = None
+    simulation_scenario: str | None = None
 
     def record(self) -> dict:
         """Return the row representation used in the normalized archive."""

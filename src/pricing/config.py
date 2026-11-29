@@ -1,9 +1,11 @@
 """Load the local pricing configuration."""
 
+from datetime import date
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
+from src.pricing.sim.scenarios import SCENARIO_LABELS, SimulationScenario
 
 CONFIG_PATH = Path("config/config.yaml")
 
@@ -44,6 +46,39 @@ class RLSettings(BaseModel):
     final_exploration: float = Field(default=0.05, ge=0, le=1)
 
 
+class OpeningSpread(BaseModel):
+    """Log-scale spreads for flight demand and daily shocks."""
+
+    flight_spread: float = Field(ge=0, le=2)
+    shock_spread: float = Field(ge=0, le=2)
+
+
+class OpeningDemand(BaseModel):
+    """Assumptions for bookings already made by the first observed quote."""
+
+    booking_start_days: int = Field(default=42, ge=1, le=365)
+    starting_shoppers_per_day: float = Field(default=5.4, gt=0)
+    daily_arrival_growth: float = Field(default=.035, ge=0)
+    purchase_intercept: float = Field(default=-.85, allow_inf_nan=False)
+    price_sensitivity: float = Field(default=4, gt=0)
+    weekend_uplift: float = Field(default=1.15, ge=1)
+    peak_uplift: float = Field(default=1.25, ge=1)
+    peak_dates: list[date] = Field(default_factory=list)
+    shock_persistence: float = Field(default=.65, ge=0, lt=1)
+    scenarios: dict[SimulationScenario, OpeningSpread] = Field(default_factory=lambda: {
+        "baseline": OpeningSpread(flight_spread=.38, shock_spread=.22),
+        "high_variation": OpeningSpread(flight_spread=.58, shock_spread=.40),
+        "stress_test": OpeningSpread(flight_spread=.90, shock_spread=.68),
+    })
+
+    @model_validator(mode="after")
+    def complete_scenarios(self) -> "OpeningDemand":
+        """Require a profile for every selectable scenario."""
+        if self.scenarios.keys() != SCENARIO_LABELS.keys():
+            raise ValueError("Provide opening-demand settings for all three scenarios.")
+        return self
+
+
 class SeatFactorSettings(BaseModel):
     """Assumptions for the booking curve, demand response and seat-factor policy."""
 
@@ -61,6 +96,7 @@ class SeatFactorSettings(BaseModel):
     close_low_cut: float = Field(default=.12, gt=0, lt=1)
     purchase_intercept: float = Field(default=-.6, allow_inf_nan=False)
     price_sensitivity: float = Field(default=4, gt=0, allow_inf_nan=False)
+    opening_demand: OpeningDemand = Field(default_factory=OpeningDemand)
 
     @model_validator(mode="after")
     def validate_curve(self) -> "SeatFactorSettings":

@@ -11,11 +11,12 @@ from src.pricing.rl.policy import POLICY_LABELS
 
 if __name__ == "__main__":
     try:
-        result = train_and_evaluate()
+        results = train_and_evaluate()
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
-    served = "q_learning" if result["eligible"] else result["best_serving_baseline"]
-    print(f"{result['heldout_episodes']:,} held-out Simulated episodes per sensitivity. Advisory policy: {POLICY_LABELS[served]}.")
-    for variant in result["variants"]:
-        print(f"{variant['label']}: Q-learning vs {POLICY_LABELS[variant['best_baseline']]} PKR {variant['lift_pkr']:+,.0f} Simulated mean revenue.")
+    for result in results.values():
+        served = "q_learning" if result["eligible"] else result["best_serving_baseline"]
+        print(f"{result['simulation_scenario_label']} · {result['heldout_episodes']:,} Simulated runs per sensitivity · Advisory {POLICY_LABELS[served]}.")
+        for variant in result["variants"]:
+            print(f"  {variant['label']} · Winner {POLICY_LABELS[variant['winner']]} · Q-learning gap PKR {variant['lift_pkr']:+,.0f}.")
     print(f"See {REPORT_PATH}.")

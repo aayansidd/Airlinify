@@ -33,6 +33,11 @@ def initialize(path: Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS flight_load_history ON flight_loads (route, flight_id, load_asof_ts, id);
             CREATE UNIQUE INDEX IF NOT EXISTS one_simulated_opening ON flight_loads (route, flight_id) WHERE source = 'simulated';
+            CREATE TABLE IF NOT EXISTS scenario_openings (
+                route TEXT NOT NULL, flight_id TEXT NOT NULL, scenario TEXT NOT NULL, profile TEXT NOT NULL,
+                load_asof_ts TEXT NOT NULL, seats_sold INTEGER NOT NULL, capacity INTEGER NOT NULL,
+                PRIMARY KEY (route, flight_id, scenario, profile)
+            );
         """)
         with db:
             db.execute("BEGIN IMMEDIATE")

@@ -78,3 +78,24 @@ seat_factor:
   late_small_cut: 0.02  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   close_raise_to_ceiling: 0.35  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   close_low_cut: 0.12  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  # Demand accumulated before the first quote. The booking curve above remains the pace benchmark.
+  opening_demand:
+    booking_start_days: 42  # ASSUMPTION: no data behind this; replace with DCS history
+    starting_shoppers_per_day: 5.4  # ASSUMPTION: no data behind this; replace with DCS history
+    daily_arrival_growth: 0.035  # ASSUMPTION: no data behind this; replace with DCS history
+    purchase_intercept: -0.85  # ASSUMPTION: no data behind this; replace with DCS history
+    price_sensitivity: 4.0  # ASSUMPTION: no data behind this; replace with DCS history
+    weekend_uplift: 1.15  # ASSUMPTION: no data behind this; replace with DCS history
+    peak_uplift: 1.25  # ASSUMPTION: no data behind this; replace with DCS history
+    peak_dates: []  # ASSUMPTION: no data behind this; replace with DCS history
+    shock_persistence: 0.65  # ASSUMPTION: no data behind this; replace with DCS history
+    scenarios:
+      baseline:
+        flight_spread: 0.38  # ASSUMPTION: no data behind this; replace with DCS history
+        shock_spread: 0.22  # ASSUMPTION: no data behind this; replace with DCS history
+      high_variation:
+        flight_spread: 0.58  # ASSUMPTION: no data behind this; replace with DCS history
+        shock_spread: 0.40  # ASSUMPTION: no data behind this; replace with DCS history
+      stress_test:
+        flight_spread: 0.90  # ASSUMPTION: no data behind this; replace with DCS history
+        shock_spread: 0.68  # ASSUMPTION: no data behind this; replace with DCS history

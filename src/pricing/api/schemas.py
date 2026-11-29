@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.pricing.data.features import canonical_fare_class
+from src.pricing.sim.scenarios import DEFAULT_SCENARIO, SimulationScenario
 
 
 class LoadInput(BaseModel):
@@ -38,6 +39,7 @@ class RecommendationRequest(LoadInput):
     departure_dt: datetime
     fare_class: str
     current_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    simulation_scenario: SimulationScenario = DEFAULT_SCENARIO
 
     @field_validator("origin", "destination", "flight_code", mode="before")
     @classmethod
@@ -119,6 +121,8 @@ class SimulatedBookings(BaseModel):
     opening_seats: int
     current_departure_seat_factor: float
     recommended_departure_seat_factor: float
+    simulation_scenario: SimulationScenario
+    simulation_scenario_label: str
     is_simulated: Literal[True]
 
 
@@ -131,6 +135,8 @@ class SeatFactor(BaseModel):
     capacity: int | None
     source: Literal["dcs", "manual", "scraper", "simulated"]
     is_simulated: bool
+    simulation_scenario: SimulationScenario | None = None
+    simulation_scenario_label: str | None = None
     expected_at_this_point: float
     pace: Literal["ahead", "on_pace", "behind"] | None
     as_of_ts: datetime

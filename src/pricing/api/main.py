@@ -15,19 +15,22 @@ from fastapi.staticfiles import StaticFiles
 
 from src.predict import PAKISTAN_TIME
 from src.pricing.api.schemas import BulkDecisionRequest, DecisionRequest, ManualLoadRequest, RecommendationRequest, RecommendationResponse
-from src.pricing.audit.loads import as_observation, manual_load_version, save_load, saved_loads
+from src.pricing.audit.loads import as_observation, manual_load_version, save_load, saved_loads, scenario_opening
 from src.pricing.audit.log import AUDIT_PATH, bulk_accept, initialize, list_decisions, record_decision, record_recommendation
 from src.pricing.config import CONFIG_PATH, load_config
 from src.pricing.data.clean import LONG_PATH, data_summary, read_fares
 from src.pricing.data.features import pakistan_datetime
 from src.pricing.data.loads import LoadObservation, REAL_SOURCES, load_rows
 from src.pricing.models.fare_model import MODEL_PATH
+from src.pricing.recommend.behaviour import behaviour_grid
 from src.pricing.recommend.service import (
-    DEFAULT_POLICY, MARKET_FIELDS, NoMarketData, competitor_series, day_prices, latest_options, prepare_quote, recommend_flight,
+    DEFAULT_POLICY, MARKET_FIELDS, NoMarketData, competitor_series, day_prices, latest_options, prepare_quote, recommend_flight, representative_fares,
 )
 from src.pricing.recommend.seat_factor import complete_load, demand_profile, seat_factor_view, select_real, simulated_opening
-from src.pricing.rl.policy import Q_TABLE_PATH, STUDY_PATH, active_study, promoted_table
+from src.pricing.rl.policy import Q_TABLE_PATH, STUDY_PATH, active_study, promoted_table, scenario_path
 from src.pricing.sim.evaluate import POLICY_PATH, active_evaluation
+from src.pricing.sim.opening_demand import opening_version
+from src.pricing.sim.scenarios import DEFAULT_SCENARIO, SCENARIO_LABELS, SimulationScenario
 
 Airport = Annotated[str, Query(pattern=r"^[A-Z]{3}$")]
 DEFAULT_DASHBOARD = Path("dashboard/dist")
@@ -90,19 +93,19 @@ def create_app(
     def cached_data_info(modified_ns: int):
         return data_summary(cached_fares(modified_ns), fares_path)
 
-    def policies(model: dict):
+    def policies(model: dict, scenario: SimulationScenario):
         """Resolve the current experiment, fallback rule and verified learned table once per request."""
         try:
             data_hash = cached_data_info(fares_path.stat().st_mtime_ns)["data_hash"]
         except (OSError, ValueError):
             return None, None, DEFAULT_POLICY, None
         rules = active_evaluation(POLICY_PATH, settings, model, data_hash)
-        study = active_study(rl_study_path, settings, model, data_hash)
+        study = active_study(scenario_path(rl_study_path, scenario), settings, model, data_hash, scenario)
         fallback = study["best_serving_baseline"] if study else rules["winner"] if rules else DEFAULT_POLICY
-        return rules, study, fallback, promoted_table(q_table_path, study)
+        return rules, study, fallback, promoted_table(scenario_path(q_table_path, scenario), study)
 
     @api.get("/data-info")
-    def data_info(reload: bool = False):
+    def data_info(reload: bool = False, simulation_scenario: SimulationScenario = DEFAULT_SCENARIO):
         if reload:
             cached_fares.cache_clear()
             cached_data_info.cache_clear()
@@ -120,7 +123,7 @@ def create_app(
         try:
             model = read_model()
             metadata = model["metadata"]
-            _, study, fallback, table = policies(model)
+            _, study, fallback, table = policies(model, simulation_scenario)
             policy_version = f"rl:{study['q_table_sha256']}" if table is not None else f"baseline:{fallback}"
             if fallback == "fixed_multiplier" and table is None:
                 policy_version += f":{study['fixed_multiplier']}"
@@ -133,6 +136,7 @@ def create_app(
             "model_stale": metadata.get("data_hash") != summary["data_hash"],
             "policy_version": policy_version,
             "load_version": manual_load_version(audit_path),
+            "simulation_scenario": simulation_scenario,
         }
 
     @api.get("/health")
@@ -234,19 +238,34 @@ def create_app(
         imported = load_rows(frame)
         return imported, saved
 
-    def opening_load(quote, imported, saved):
+    def preferred_quote(frame, model):
+        options = representative_fares(frame)
+        if options.empty:
+            return None
+        option = options.iloc[0]
+        return prepare_quote(fares(), model, settings, origin=option.origin, destination=option.destination,
+                             airline=option.airline, flight_code=option.flight_code, departure_dt=option.departure_dt,
+                             fare_class=option.fare_class)
+
+    def stored_opening(route, flight_id, capacity, scenario, estimate=None):
+        profile = opening_version(settings.seat_factor.opening_demand, sim.seed, capacity)
+        return scenario_opening(audit_path, route, flight_id, scenario, profile, estimate)
+
+    def opening_load(quote, imported, saved, scenario, frame, model):
         capacity, capacity_source = configured_capacity(settings.client_airline, quote.identity, quote.route)
         actual = select_real([*(as_observation(row) for row in saved), *imported], capacity)
         if actual:
             return actual, "reported" if actual.capacity is not None else capacity_source
-        existing = next((as_observation(row) for row in saved if row["source"] == "simulated"), None)
+        existing = stored_opening(quote.route, quote.identity, capacity, scenario)
         if existing is None:
-            estimate = simulated_opening(quote, capacity, settings, sim)
-            existing = as_observation(save_load(audit_path, quote.route, quote.identity, estimate))
-        return existing, capacity_source if existing.capacity == capacity else "original_simulation"
+            reference = preferred_quote(frame, model) if frame is not None else None
+            estimate = simulated_opening(reference or quote, capacity, settings, sim, scenario)
+            existing = stored_opening(quote.route, quote.identity, capacity, scenario, estimate)
+        return existing, capacity_source
 
     @api.get("/load")
-    def load_history(flight_id: str, origin: Airport | None = None, destination: Airport | None = None):
+    def load_history(flight_id: str, origin: Airport | None = None, destination: Airport | None = None,
+                     simulation_scenario: SimulationScenario = DEFAULT_SCENARIO):
         if (origin is None) != (destination is None):
             raise HTTPException(422, "Provide both origin and destination to specify a route.")
         frame = client_flight(flight_id, origin, destination)
@@ -256,17 +275,17 @@ def create_app(
         capacity, capacity_source = configured_capacity(flight.airline, flight_id, route)
         imported, saved = load_data(frame, route, flight_id)
         entries = [(as_observation(row), row) for row in saved] + [(row, {}) for row in imported]
-        if not select_real((reading for reading, _ in entries), capacity) and not any(reading.load_source == "simulated" for reading, _ in entries):
-            priced = frame.loc[frame["price_pkr"].gt(0) & frame["fare_class"].ne("unknown")]
-            if not priced.empty:
-                option = priced.sort_values(["scrape_ts", "fare_class"], ascending=[False, True]).iloc[0]
-                quote = prepare_quote(fares(), read_model(), settings, origin=flight.origin, destination=flight.destination,
-                                      airline=flight.airline, flight_code=flight.flight_code, departure_dt=departure, fare_class=option.fare_class)
-                estimate, _ = opening_load(quote, imported, saved)
-                entries.append((estimate, {}))
+        actual = select_real((reading for reading, _ in entries), capacity)
+        estimate = stored_opening(route, flight_id, capacity, simulation_scenario)
+        if actual is None and estimate is None and frame["price_pkr"].gt(0).any():
+            quote = preferred_quote(frame, read_model())
+            if quote is not None:
+                estimate = simulated_opening(quote, capacity, settings, sim, simulation_scenario)
+                estimate = stored_opening(route, flight_id, capacity, simulation_scenario, estimate)
+        if estimate is not None:
+            entries.append((estimate, {}))
         history = []
-        active = select_real((reading for reading, _ in entries), capacity) or next(
-            (reading for reading, _ in entries if reading.load_source == "simulated"), None)
+        active = actual or estimate
         current = None
         for reading, record in sorted(entries, key=lambda x: (x[0].load_asof_ts, x[0].load_source == "manual"), reverse=True):
             days = (departure - reading.load_asof_ts).total_seconds() / 86_400
@@ -290,15 +309,18 @@ def create_app(
     @api.post("/recommend", response_model=RecommendationResponse)
     def recommend(payload: RecommendationRequest, request: Request):
         model = _model(request)
-        _, study, fallback, table = policies(model)
+        scenario = payload.simulation_scenario
+        _, study, fallback, table = policies(model, scenario)
+        quote_fields = {"seats_sold", "capacity", "seat_factor", "simulation_scenario"}
         try:
-            params = payload.model_dump(exclude={"seats_sold", "capacity", "seat_factor"})
+            params = payload.model_dump(exclude=quote_fields)
             quote = prepare_quote(fares(), model, settings, **params)
             try:
                 frame = client_flight(quote.identity, payload.origin, payload.destination)
             except HTTPException as error:
                 if error.status_code != 404 or payload.current_price is None:
                     raise
+                frame = None
                 imported, saved = [], saved_loads(audit_path, quote.route, quote.identity)
             else:
                 imported, saved = load_data(frame, quote.route, quote.identity)
@@ -307,7 +329,7 @@ def create_app(
                 _, capacity_source = configured_capacity(payload.airline, quote.identity, quote.route)
                 capacity_source = "reported" if reading.capacity is not None else capacity_source
             else:
-                reading, capacity_source = opening_load(quote, imported, saved)
+                reading, capacity_source = opening_load(quote, imported, saved, scenario, frame, model)
             hints = [item for item in imported if item.scraper_seats_left is not None]
             if hints:
                 reading = replace(reading, scraper_seats_left=max(hints, key=lambda item: item.load_asof_ts).scraper_seats_left)
@@ -319,6 +341,7 @@ def create_app(
             advice = recommend_flight(
                 fares(), model, settings, policy=fallback, q_table=table,
                 fixed_multiplier=study["fixed_multiplier"] if study else 1.0, quote=quote, load=reading, capacity_source=capacity_source,
+                scenario=scenario,
             )
         except NoMarketData as error:
             raise HTTPException(404, str(error)) from error
@@ -328,7 +351,7 @@ def create_app(
             raise HTTPException(422, str(error)) from error
         # Extra comparison metrics must not change the ID or review state of an identical quote.
         audited = {key: value for key, value in advice.items() if key != "simulated_bookings"}
-        identity = record_recommendation(audit_path, payload.model_dump(mode="json", exclude={"seats_sold", "capacity", "seat_factor"}), audited)
+        identity = record_recommendation(audit_path, payload.model_dump(mode="json", exclude=quote_fields), audited)
         return {**advice, "recommendation_id": identity}
 
     @api.post("/decisions", status_code=201)
@@ -357,14 +380,15 @@ def create_app(
             raise HTTPException(422, str(error)) from error
 
     @api.get("/model-info")
-    def model_info(request: Request):
+    def model_info(request: Request, simulation_scenario: SimulationScenario = DEFAULT_SCENARIO):
         model = _model(request)
-        rules, study, fallback, table = policies(model)
+        rules, study, fallback, table = policies(model, simulation_scenario)
         status = "needs_evaluation"
         if study:
             status = "baseline_retained" if not study["eligible"] else "table_unavailable" if table is None else "served"
         return {
             **model["metadata"],
+            "simulation_scenario": simulation_scenario, "simulation_scenario_label": SCENARIO_LABELS[simulation_scenario],
             "current_policy": "rl:q_learning" if table is not None else f"baseline:{fallback}",
             "simulator": {
                 "status": "evaluated" if rules else "needs_evaluation", "is_simulated": True,
@@ -372,6 +396,18 @@ def create_app(
             },
             "rl": {"status": status, "is_simulated": True, "evaluation": study},
         }
+
+    @lru_cache(maxsize=1)
+    def cached_behaviour(fare_revision: int, model_revision: tuple[int, int]):
+        return behaviour_grid(cached_fares(fare_revision), cached_model(*model_revision), settings)
+
+    @api.get("/recommendation-behaviour")
+    def recommendation_behaviour():
+        try:
+            model_stat = model_path.stat()
+            return cached_behaviour(fares_path.stat().st_mtime_ns, (model_stat.st_mtime_ns, model_stat.st_size))
+        except (OSError, ValueError) as error:
+            raise HTTPException(503, f"The behaviour grid is unavailable. {error}") from error
 
     if (dashboard_path / "index.html").is_file():
         api.mount("/", StaticFiles(directory=dashboard_path, html=True), name="dashboard")
