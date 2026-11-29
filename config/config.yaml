@@ -10,7 +10,7 @@ price_guardrails:
   ceiling_multiplier: 1.5  # Maximum relative price.
   min_price_pkr: null  # Optional absolute minimum, such as an expense-based floor per seat.
 
-# Demand-simulation parameters reserved for the approved simulator phase.
+# Demand-simulation assumptions for the PIA evaluation.
 simulator:
   capacity: 150  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   daily_arrival_rate: 8.0  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
@@ -20,7 +20,14 @@ simulator:
   leisure_sensitivity_multiplier: 1.25  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   competitor_behavior: model_fare_plus_seeded_noise  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   competitor_noise_std: 0.05  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
-  seed: 42  # Fixed seed for reproducible simulated results.
+  seed: 42  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  purchase_intercept: 0.0  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  capacity_by_airline: {}  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  capacity_by_flight: {}  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  evaluation_scenarios: 1000  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  comparison_scenarios: 256  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  sensitivity_change: 0.30  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  fallback_rival_count: 1  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
 
 # Rules for flagging and recommending prices against the public rival median.
 recommender:
@@ -29,3 +36,7 @@ recommender:
   target_price_index: 0.98  # Target just below the public rival median.
   near_departure_days: 7  # Start of the time rule's price ramp.
   near_departure_uplift: 0.10  # Maximum uplift in the time-based policy.
+
+# Analyst workflow. Bulk review is limited to holds and small price changes.
+workflow:
+  bulk_change_threshold_pct: 3.0

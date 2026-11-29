@@ -1,5 +1,8 @@
 """Build the append-only long fare table and report the quality of its prices."""
 
+import hashlib
+import json
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -7,12 +10,13 @@ import pandas as pd
 from filelock import FileLock
 
 from src.pricing.config import CONFIG_PATH, load_config
-from src.pricing.data.features import LONG_COLUMNS, OBSERVATION_KEY, normalize_fares
+from src.pricing.data.features import LONG_COLUMNS, OBSERVATION_KEY
 from src.pricing.data.load import load_sources
 
 LONG_PATH = Path("data/processed/fares_long.csv")
 QUALITY_PATH = Path("reports/data_quality.md")
 RANDOM_SEED = 42
+ROUTE_KEY = ["origin", "destination", *OBSERVATION_KEY]
 
 
 def read_fares(path: Path = LONG_PATH) -> pd.DataFrame:
@@ -24,10 +28,10 @@ def read_fares(path: Path = LONG_PATH) -> pd.DataFrame:
 
 
 def _append_unique(existing: pd.DataFrame, incoming: pd.DataFrame) -> tuple[pd.DataFrame, int, int]:
-    combined = pd.concat([existing, incoming], ignore_index=True)
-    repeated = combined.loc[combined.duplicated(OBSERVATION_KEY, keep=False)]
-    conflicts = repeated.groupby(OBSERVATION_KEY, dropna=False)["price_pkr"].nunique().gt(1)
-    whole = combined.drop_duplicates(OBSERVATION_KEY).reset_index(drop=True)
+    combined = incoming if existing.empty else existing if incoming.empty else pd.concat([existing, incoming], ignore_index=True)
+    repeated = combined.loc[combined.duplicated(ROUTE_KEY, keep=False)]
+    conflicts = repeated.groupby(ROUTE_KEY, dropna=False)["price_pkr"].nunique().gt(1)
+    whole = combined.drop_duplicates(ROUTE_KEY).reset_index(drop=True)
     return whole, len(combined) - len(whole), int(conflicts.sum())
 
 
@@ -68,8 +72,9 @@ def _quality_report(fares: pd.DataFrame, sources: list[dict], late: int, duplica
         f"({fares['scrape_ts'].nunique()} timestamps across {fares['scrape_ts'].dt.date.nunique()} days).",
         "", "Prices are public listings and the sample values have yet to be verified against Sastaticket.",
         "", "## Sources", "",
-        "| File | Incoming rows |", "| --- | ---: |",
-        *(f"| {source['file']} | {source['rows']:,} |" for source in sources),
+        "| File / sheet | Status | Incoming rows | Reason |", "| --- | --- | ---: | --- |",
+        *(f"| {source['file']} | {source['status']} | {source.get('rows', 0):,} | "
+          f"{source.get('reason', '').replace('|', '/').replace(chr(10), ' ')} |" for source in sources),
         "", "## Flagged fares", "",
         "| Airline | Flight ID | Fare class | Scrape time (PKT) | PKR |",
         "| --- | --- | --- | --- | ---: |",
@@ -87,19 +92,39 @@ def run_pipeline(
 ) -> pd.DataFrame:
     """Normalize, append, and report observations from both approved formats."""
     settings = load_config(config_path)
-    raw, sources = load_sources(raw_dir)
-    incoming, late_csv = normalize_fares(raw, settings.domestic_airlines)
-    late = late_csv + sum(source["after_departure"] for source in sources)
+    incoming, sources = load_sources(raw_dir, settings.domestic_airlines)
+    late = sum(source.get("after_departure", 0) for source in sources)
     output.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(f"{output}.lock"):
         existing = read_fares(output) if output.exists() else incoming.iloc[:0]
         fares, duplicates, conflicts = _append_unique(existing, incoming)
         if fares.empty:
-            raise ValueError("No observations remain after cleaning")
+            detail = ", ".join(f"{source['file']}: {source.get('reason', 'no eligible rows')}" for source in sources)
+            raise ValueError(f"No observations remain after cleaning. {detail or 'No source files found.'}")
         if len(fares) > len(existing):
             _write_text(output, fares.to_csv(index=False, date_format="%Y-%m-%dT%H:%M:%S.%f"))
         _write_text(report, _quality_report(fares, sources, late, duplicates, conflicts))
+        summary = {**data_summary(fares, output), "last_refreshed": datetime.now(UTC).isoformat(),
+                   "new_rows": len(fares) - len(existing), "sources": sources}
+        _write_text(output.with_suffix(".refresh.json"), json.dumps(summary, indent=2))
+        fares.attrs["refresh"] = summary
     return fares[LONG_COLUMNS]
+
+
+def data_summary(fares: pd.DataFrame, path: Path = LONG_PATH) -> dict:
+    """Describe the persisted snapshots and the fingerprint used for model freshness."""
+    with path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return {
+        "data_hash": digest,
+        "rows": len(fares),
+        "scrape_days": int(fares["scrape_ts"].dt.normalize().nunique()),
+        "departure_start": fares["departure_dt"].min().date().isoformat(),
+        "departure_end": fares["departure_dt"].max().date().isoformat(),
+        "routes": [f"{origin}-{destination}" for origin, destination in sorted(
+            fares[["origin", "destination"]].drop_duplicates().itertuples(index=False, name=None)
+        )],
+    }
 
 
 def spot_check(fares: pd.DataFrame) -> str:

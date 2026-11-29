@@ -4,9 +4,9 @@ Airlinify is an AI course project for predicting listed fares on domestic Pakist
 
 ## V2 revenue pricing workspace
 
-The v2 workspace serves PIA. It compares public listings, produces advisory prices, and records accept, edit, and reject decisions in a local SQLite audit log. The React dashboard and FastAPI share one address. [Open the v2 workspace](http://127.0.0.1:8010)
+The v2 workspace serves PIA. It compares public listings, produces advisory prices, and records analyst decisions in a local SQLite audit log. Streamlit serves the workspace on port 8502 and FastAPI serves its API on port 8010. [Open the v2 workspace](http://127.0.0.1:8502)
 
-For a fresh setup from Windows Command Prompt, use official CPython 3.12 x64 and install the pinned Python packages. Node.js is needed to build the React dashboard.
+For a fresh setup from Windows Command Prompt, use official CPython 3.12 x64 and install the pinned Python packages.
 
 ```cmd
 py -3.12 -m venv .venv
@@ -14,7 +14,9 @@ py -3.12 -m venv .venv
 scripts\start_all.bat
 ```
 
-The startup command creates missing data and model artifacts, builds the dashboard if needed, and serves both at port 8010. Select **ISB → KHI** and **December 5, 2026** for a sample day. Sort or filter the market table, expand a recommendation's reason, and review the observed price chart. **Accept**, **Edit**, and **Reject** record the analyst's decision locally. **Export CSV** downloads the recommendations for the selected date. [V2 API docs](http://127.0.0.1:8010/docs)
+The startup command creates missing data, model, and Simulated policy artifacts and starts both services. Select **ISB → KHI** and **December 5, 2026** for a sample day. Under **Market Fares**, select a PIA row to jump to its advisory detail. Selecting a recommendation highlights the same flight and baggage option when you return to Market Fares. Enter your analyst name once, then apply a recommendation, override its price within the guardrails, or decline with a reason. Undo appends a Pending entry. Confirmed bulk apply covers pending holds or changes within the configured threshold, initially 3%. Export recommendations and filter or export Decision history. [V2 API docs](http://127.0.0.1:8010/docs)
+
+The audit migration adds nullable `reason` and `supersedes_id` columns and an index in place. Prior decisions remain in the log. A subsequent decision for the same recommendation links to the previous record. The earlier React view remains available at port 8010 when its build is present.
 
 ```cmd
 .venv\Scripts\python.exe scripts\run_pipeline.py
@@ -22,11 +24,21 @@ The startup command creates missing data and model artifacts, builds the dashboa
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The pipeline reads both approved Excel files and any PKR scraper CSVs under `data/raw/scrapes/`. It keeps timestamped listings in `data/processed/fares_long.csv` and prints ten prices for manual spot-checking. The workbook data currently spans seven unevenly sampled scrape dates. Time to departure remains confounded with the departure and scrape dates, and with a single scrape day those dates would be inseparable. Prices are listings. Baggage and airline are intertwined, and the configured domestic-carrier list is a proxy for direct service. [Data quality](reports/data_quality.md) · [Fare model report](reports/fare_model.md)
+The pipeline keeps timestamped listings in `data/processed/fares_long.csv` and prints ten prices for manual spot-checking. The workbook data currently spans seven unevenly sampled scrape dates. Time to departure remains confounded with the departure and scrape dates, and with a single scrape day those dates would be inseparable. Prices are listings. Baggage and airline are intertwined, and the configured domestic-carrier list is a proxy for direct service. [Data quality](reports/data_quality.md) · [Fare model report](reports/fare_model.md)
 
-The default rule positions the client's fare at 98% of the median public domestic rival fare for the same departure day and baggage class. It uses the model estimate as a reference when comparable rival listings are missing. Guardrails clip the advisory price to the configured bounds. For a different client, set `client_airline` and its domestic classification in `config/config.yaml`. The client needs public listings or a supplied current fare on a route and date with observed market data. Use `min_price_pkr` for an optional expense-based minimum per seat. Existing recommendations and decisions are local to this deployment.
+The API uses the rule with the highest mean Simulated revenue for the current evaluation. The index-to-median fallback targets 98% of the median public domestic rival fare for the same departure day and baggage class. It uses the model estimate as a reference when comparable rival listings are missing. Guardrails clip every advisory price to the configured bounds. Use `min_price_pkr` for an optional expense-based minimum per seat. Existing recommendations and decisions are local to the configured client.
 
-Demand is simulated in the project design. The v2 advisory release keeps expected revenue empty pending the simulator checkpoint. Its assumptions are documented in `config/config.yaml`. [V2 specification](PROJECT_SPEC.md)
+Demand and revenue are **simulated**. From each flight's latest eligible market scrape to departure, the simulator draws daily Poisson arrivals, increasing the rate as departure approaches and on weekends. A logistic purchase probability depends on urgency and the quote relative to the simulated rival median. The simulated rival prices are the model fare with seeded proportional Gaussian noise. Capacity defaults to 150 seats and can be overridden by airline or flight in `config/config.yaml`. No DCS loads have calibrated these assumptions. [V2 specification](PROJECT_SPEC.md)
+
+The four rules are compared using the same seeded Simulated scenarios. Each quotes once and holds the fare through departure. The report shows Simulated mean revenue, standard deviation, load factor, and the sensitivity check. After changing the model, data, or simulator inputs, rerun the evaluation to refresh the selected policy. The API uses the market-index rule while the evaluation is stale. [Simulated policy comparison](reports/sim_results.md)
+
+```cmd
+.venv\Scripts\python.exe scripts\refresh_data.py
+.venv\Scripts\python.exe scripts\refresh_data.py --retrain
+.venv\Scripts\python.exe scripts\evaluate_simulator.py
+```
+
+The refresh scans both raw folders for Excel sheets and CSV files, logs skipped sources, and appends observations while preserving the existing archive. It uses the published snapshot/flight/class/tier key within each route. The Dashboard **Reload data** button re-reads the processed table. It also shows whether the model's data fingerprint matches the archive.
 
 ## Earlier Airlinify demos
 

@@ -1,6 +1,5 @@
 """Train a log-fare model with out-of-flight, forward-date evaluation."""
 
-import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +15,7 @@ from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error,
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-from src.pricing.data.clean import LONG_PATH, read_fares
+from src.pricing.data.clean import LONG_PATH, data_summary, read_fares
 
 MODEL_PATH = Path("models/v2/fare_model.joblib")
 REPORT_PATH = Path("reports/fare_model.md")
@@ -176,14 +175,20 @@ def _importance(estimator, test: pd.DataFrame) -> Figure:
 def train_fare_model(data_path: Path = LONG_PATH) -> dict:
     """Train both baselines and LightGBM and persist the model and holdout report."""
     fares = read_fares(data_path)
+    provenance = data_summary(fares, data_path)
     fares = fares.loc[fares["is_domestic_direct"] & fares[TARGET].gt(0) & fares["fare_class"].ne("unknown")]
     train, test, split = forward_split(fares)
     predictions = baseline_predictions(train, test)
     estimator = _fit(train)
     predictions["LightGBM"] = pd.Series(estimator.predict(model_features(test)), index=test.index)
-    digest = hashlib.sha256(data_path.read_bytes()).hexdigest()[:12]
+    if split["scrape_cutoff"]:
+        print("Multiple scrape days: the time signal is no longer single-day. Evaluation holds out later scrapes and departures.")
+    else:
+        print("Single eligible scrape day: days_to_departure is confounded with departure date.")
     metadata = {
-        "model_version": f"fare-v2-{digest}",
+        "model_version": f"fare-v2-{provenance['data_hash'][:12]}-{provenance['scrape_days']}d",
+        "data_hash": provenance["data_hash"],
+        "scrape_days": provenance["scrape_days"],
         "split": split,
         "metrics": _score(test, predictions),
         "features": FEATURES,

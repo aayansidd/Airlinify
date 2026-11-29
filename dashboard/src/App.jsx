@@ -93,6 +93,7 @@ function DecisionDialog({ selection, onClose, onSaved }) {
   const dialog = useRef(null);
   const [analyst, setAnalyst] = useState('');
   const [note, setNote] = useState('');
+  const [reason, setReason] = useState('');
   const [finalPrice, setFinalPrice] = useState(selection.row.recommended_price);
   const [problem, setProblem] = useState('');
   const [saving, setSaving] = useState(false);
@@ -107,7 +108,7 @@ function DecisionDialog({ selection, onClose, onSaved }) {
       const saved = await request('/decisions', { body: {
         recommendation_id: row.recommendation_id, analyst, decision,
         final_price: decision === 'edited' ? Number(finalPrice) : null,
-        note: note || null,
+        note: note || null, reason: decision === 'rejected' ? reason : null,
       } });
       onSaved({ ...saved, advice: row, flight: row });
     } catch (error) {
@@ -128,6 +129,14 @@ function DecisionDialog({ selection, onClose, onSaved }) {
             <small>{money(row.guardrails.floor)}–{money(row.guardrails.ceiling)}</small>
           </label>
         )}
+        {decision === 'rejected' && <label>Decline reason
+          <select value={reason} onChange={event => setReason(event.target.value)} required>
+            <option value="">Choose a reason</option>
+            {['Market moved', 'Competitor promo', 'Strategic fare', 'Inventory concern', 'Other'].map(value => (
+              <option key={value}>{value}</option>
+            ))}
+          </select>
+        </label>}
         <label>Note (optional)<textarea value={note} onChange={event => setNote(event.target.value)} maxLength={500} rows={2} /></label>
         {problem && <Notice error>{problem}</Notice>}
         <footer className="dialog-actions">
@@ -209,11 +218,30 @@ export default function App() {
   const [marketError, setMarketError] = useState(null);
   const [adviceError, setAdviceError] = useState('');
   const [auditError, setAuditError] = useState('');
+  const [dataInfo, setDataInfo] = useState(null);
+  const [refreshError, setRefreshError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const route = routes[routeIndex];
+
+  async function reloadData() {
+    setRefreshing(true);
+    setRefreshError('');
+    try {
+      setDataInfo(await request('/data-info?reload=true'));
+      setReloadKey(key => key + 1);
+    } catch (error) {
+      setRefreshError(error.message);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    request('/data-info', { signal }).then(setDataInfo)
+      .catch(error => { if (error.name !== 'AbortError') setRefreshError(error.message); });
     request('/routes', { signal }).then(data => {
       setClient(data.client_airline);
       setRoutes(data.routes);
@@ -226,7 +254,7 @@ export default function App() {
     request('/decisions', { signal }).then(setDecisions)
       .catch(error => { if (error.name !== 'AbortError') setAuditError(error.message); });
     return () => controller.abort();
-  }, []);
+  }, [reloadKey]);
 
   useEffect(() => {
     if (!route || !client) return undefined;
@@ -279,6 +307,7 @@ export default function App() {
   }, [route, date, client]);
 
   const summary = daily.find(item => item.date === date);
+  const simulated = advice.find(row => flightKey(row) === selectedFlight) || advice[0];
   const own = date ? market.filter(row => row.airline === client) : [];
   const matches = market.filter(row => {
     const needle = filter.toLowerCase();
@@ -313,11 +342,21 @@ export default function App() {
     <>
       <header className="masthead">
         <div className="brand"><span className="brand-mark" aria-hidden="true">A</span><div><strong>Airlinify</strong><span>Revenue pricing</span></div></div>
-        <nav aria-label="Workspace sections"><a href="#market">Market fares</a><a href="#recommendations">Recommendations</a><a href="#audit">Decision log</a></nav>
+        <nav aria-label="Workspace sections"><a href="#market">Market fares</a><a href="#recommendations">Recommendations</a><a href="#simulation">Simulation</a><a href="#audit">Decision log</a></nav>
         <a className="sim-badge" href="#assumptions">Demand is simulated</a>
       </header>
       <main>
         <div className="page-title"><h1>Pricing workspace</h1><p>Public market fares and advisory prices for {client || 'the client airline'}.</p></div>
+        <aside className="panel data-sidebar" aria-label="Data status">
+          <div className="panel-heading">
+            <div><h2>Data last refreshed</h2>
+              <p>{dataInfo ? `${day(dataInfo.last_refreshed)} ${clock(dataInfo.last_refreshed)} UTC · ${dataInfo.scrape_days} scrape days · ${format.format(dataInfo.rows)} rows` : 'Loading data status…'}</p>
+            </div>
+            <button className="button secondary" type="button" disabled={refreshing} onClick={reloadData}>Reload data</button>
+          </div>
+          {dataInfo?.model_stale && <Notice>Model out of date. Run <code>python scripts/refresh_data.py --retrain</code> to retrain.</Notice>}
+          {refreshError && <Notice error>{refreshError}</Notice>}
+        </aside>
         {pageError && <Notice error>{pageError}</Notice>}
         {!loading && !pageError && !routes.length && <Notice>No routes contain listed prices.</Notice>}
         <section className="controls" aria-label="Market selection">
@@ -361,6 +400,12 @@ export default function App() {
               <Notice>No client recommendations for the selected day.</Notice>}
         </section>
         <PriceHistory route={route} date={date} options={own} selected={selectedFlight} onSelect={setSelectedFlight} />
+        <section id="simulation" className="panel">
+          <h2>Simulated revenue comparison</h2>
+          {simulated?.expected_revenue.is_simulated ? (
+            <p>{simulated.flight_code} · {baggage(simulated.fare_class)} · Simulated current revenue {money(simulated.expected_revenue.current)} · Simulated recommended revenue {money(simulated.expected_revenue.recommended)}</p>
+          ) : <Notice>Select a client flight with a recommendation to see simulated revenue.</Notice>}
+        </section>
         <details className="panel collapsible"><summary>Price index by departure date</summary>
           {daily.length ? <SortableTable rowKey={row => row.date} rows={daily} columns={[
             { key: 'date', label: 'Departure date' },
@@ -382,7 +427,7 @@ export default function App() {
         </details>
         <section id="assumptions" className="panel assumptions">
           <h2>Demand assumptions</h2>
-          <p>The workbooks contain public listings. The values below are assumptions for the planned simulator. Revenue and bookings remain unavailable in this advisory release.</p>
+          <p>The workbooks contain public listings. Every simulator setting below is hypothetical. Simulated rivals follow the model fare plus seeded noise.</p>
           {metadata && <dl>{Object.entries(metadata.simulator.assumptions).map(([key, value]) => (
             <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd>{String(value).replaceAll('_', ' ')}</dd></div>
           ))}</dl>}

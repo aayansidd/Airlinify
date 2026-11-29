@@ -13,10 +13,12 @@ Prices are public listings and the sample values have yet to be verified against
 
 ## Sources
 
-| File | Incoming rows |
-| --- | ---: |
-| MASTER_FARES_TRACKER_ISB_KHI.xlsx | 19,838 |
-| 3 times.xlsx | 8,316 |
+| File / sheet | Status | Incoming rows | Reason |
+| --- | --- | ---: | --- |
+| .gitkeep | Skipped | 0 | unsupported file type |
+| 3 times.xlsx / Sastaticket Data | Read | 8,316 |  |
+| MASTER_FARES_TRACKER_ISB_KHI.xlsx / Sastaticket Data | Read | 19,838 |  |
+| scrapes/.gitkeep | Skipped | 0 | unsupported file type |
 
 ## Flagged fares
 

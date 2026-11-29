@@ -53,7 +53,7 @@ class PriceBounds(BaseModel):
 
 
 class SimulatedRevenue(BaseModel):
-    """Reserved simulated metrics, populated only after the simulator is approved."""
+    """Simulated revenue for holding the current and recommended fare to departure."""
 
     current: float | None
     recommended: float | None
@@ -98,6 +98,17 @@ class DecisionRequest(BaseModel):
 
     recommendation_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     analyst: str = Field(min_length=1, max_length=100)
-    decision: Literal["accepted", "edited", "rejected"]
+    decision: Literal["accepted", "edited", "rejected", "pending"]
     final_price: int | None = Field(default=None, gt=0)
     note: str | None = Field(default=None, max_length=500)
+    reason: str | None = Field(default=None, max_length=100)
+
+
+class BulkDecisionRequest(BaseModel):
+    """A confirmed batch of recommendation IDs to apply."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    recommendation_ids: list[str] = Field(min_length=1, max_length=1000)
+    analyst: str = Field(min_length=1, max_length=100)
+    confirmed: Literal[True]

@@ -1,6 +1,6 @@
 # Fare model evaluation
 
-Model version `fare-v2-cafec2e523b5` predicts the log of listed domestic fares and converts back to PKR.
+Model version `fare-v2-cafec2e523b5-7d` predicts the log of listed domestic fares and converts back to PKR.
 Departure holdout starts 2026-12-20. Scrape holdout starts 2026-11-26.
 Training uses 11,549 fares from 381 flights. The holdout uses 340 fares from 94 flights. Separate departure and scrape windows leave 3,762 observations outside both partitions.
 

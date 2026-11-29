@@ -1,8 +1,8 @@
 """Serve the v2 analyst dashboard and public-fare advice on localhost."""
 
-import logging
+import json
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
@@ -12,25 +12,22 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from src.pricing.api.schemas import DecisionRequest, RecommendationRequest, RecommendationResponse
-from src.pricing.audit.log import AUDIT_PATH, initialize, list_decisions, record_decision, record_recommendation
+from src.pricing.api.schemas import BulkDecisionRequest, DecisionRequest, RecommendationRequest, RecommendationResponse
+from src.pricing.audit.log import AUDIT_PATH, bulk_accept, initialize, list_decisions, record_decision, record_recommendation
 from src.pricing.config import CONFIG_PATH, load_config
-from src.pricing.data.clean import LONG_PATH, read_fares
+from src.pricing.data.clean import LONG_PATH, data_summary, read_fares
 from src.pricing.models.fare_model import MODEL_PATH
 from src.pricing.recommend.service import (
-    MARKET_FIELDS, NoMarketData, competitor_series, day_prices, latest_options, recommend_flight, rival_snapshot,
+    DEFAULT_POLICY, MARKET_FIELDS, NoMarketData, competitor_series, day_prices, latest_options, recommend_flight,
 )
+from src.pricing.sim.evaluate import POLICY_PATH, active_evaluation
 
-LOGGER = logging.getLogger(__name__)
 Airport = Annotated[str, Query(pattern=r"^[A-Z]{3}$")]
 DEFAULT_DASHBOARD = Path("dashboard/dist")
 
 
 def _model(request: Request) -> dict:
-    model = request.app.state.model
-    if model is None:
-        raise HTTPException(503, "Fare model unavailable. Run python scripts/train_fare.py and restart.")
-    return model
+    return request.app.state.read_model()
 
 
 def create_app(
@@ -46,11 +43,6 @@ def create_app(
     @asynccontextmanager
     async def lifespan(api: FastAPI):
         initialize(audit_path)
-        api.state.model = None
-        try:
-            api.state.model = joblib.load(model_path)
-        except (OSError, ValueError, EOFError) as error:
-            LOGGER.warning("Failed to load pricing model: %s", error)
         yield
 
     api = FastAPI(title="Airlinify Revenue Pricing API", version="2.0", lifespan=lifespan)
@@ -62,6 +54,19 @@ def create_app(
     )
 
     @lru_cache(maxsize=1)
+    def cached_model(modified_ns: int, size: int):
+        return joblib.load(model_path)
+
+    def read_model():
+        try:
+            stat = model_path.stat()
+            return cached_model(stat.st_mtime_ns, stat.st_size)
+        except (OSError, ValueError, EOFError) as error:
+            raise HTTPException(503, "Fare model unavailable. Run python scripts/refresh_data.py --retrain.") from error
+
+    api.state.read_model = read_model
+
+    @lru_cache(maxsize=1)
     def cached_fares(modified_ns: int):
         return read_fares(fares_path)
 
@@ -70,6 +75,43 @@ def create_app(
             return cached_fares(fares_path.stat().st_mtime_ns)
         except (OSError, ValueError) as error:
             raise HTTPException(503, "Fare data unavailable. Run python scripts/run_pipeline.py.") from error
+
+    @lru_cache(maxsize=1)
+    def cached_data_info(modified_ns: int):
+        return data_summary(cached_fares(modified_ns), fares_path)
+
+    def evaluation(model: dict):
+        try:
+            data_hash = cached_data_info(fares_path.stat().st_mtime_ns)["data_hash"]
+        except (OSError, ValueError):
+            return None
+        return active_evaluation(POLICY_PATH, settings, model, data_hash)
+
+    @api.get("/data-info")
+    def data_info(reload: bool = False):
+        if reload:
+            cached_fares.cache_clear()
+            cached_data_info.cache_clear()
+        try:
+            stat = fares_path.stat()
+            summary = cached_data_info(stat.st_mtime_ns)
+            marker_path = fares_path.with_suffix(".refresh.json")
+            last_refreshed = datetime.fromtimestamp(stat.st_mtime, UTC).isoformat()
+            if marker_path.is_file():
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+                if marker.get("data_hash") == summary["data_hash"]:
+                    last_refreshed = marker["last_refreshed"]
+        except (OSError, KeyError, ValueError) as error:
+            raise HTTPException(503, "Fare data unavailable. Run python scripts/refresh_data.py.") from error
+        try:
+            metadata = read_model()["metadata"]
+        except HTTPException:
+            metadata = {}
+        return {
+            **summary, "last_refreshed": last_refreshed,
+            "model_version": metadata.get("model_version"),
+            "model_stale": metadata.get("data_hash") != summary["data_hash"],
+        }
 
     @api.get("/health")
     def health(request: Request):
@@ -88,7 +130,10 @@ def create_app(
                 "start_date": dates.min(), "end_date": dates.max(),
                 "last_scrape_time": group["scrape_ts"].max().isoformat(),
             })
-        return {"client_airline": settings.client_airline, "routes": result}
+        return {
+            "client_airline": settings.client_airline, "routes": result,
+            "bulk_change_threshold_pct": settings.workflow.bulk_change_threshold_pct,
+        }
 
     @api.get("/market-prices")
     def market_prices(origin: Airport, destination: Airport, date: date):
@@ -143,8 +188,10 @@ def create_app(
     @api.post("/recommend", response_model=RecommendationResponse)
     def recommend(payload: RecommendationRequest, request: Request):
         model = _model(request)
+        result = evaluation(model)
         try:
-            advice = recommend_flight(fares(), model, settings, **payload.model_dump())
+            policy = result["winner"] if result else DEFAULT_POLICY
+            advice = recommend_flight(fares(), model, settings, policy=policy, **payload.model_dump())
         except NoMarketData as error:
             raise HTTPException(404, str(error)) from error
         except PermissionError as error:
@@ -167,12 +214,29 @@ def create_app(
     def decisions():
         return list_decisions(audit_path, settings.client_airline)
 
+    @api.post("/decisions/bulk", status_code=201)
+    def bulk_decisions(payload: BulkDecisionRequest):
+        try:
+            return bulk_accept(
+                audit_path, settings.client_airline, list(dict.fromkeys(payload.recommendation_ids)),
+                payload.analyst, settings.workflow.bulk_change_threshold_pct,
+            )
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
     @api.get("/model-info")
     def model_info(request: Request):
+        model = _model(request)
+        result = evaluation(model)
         return {
-            **_model(request)["metadata"],
-            "current_policy": "baseline:market_index",
-            "simulator": {"status": "pending_approval", "is_simulated": True, "assumptions": settings.simulator},
+            **model["metadata"],
+            "current_policy": f"baseline:{result['winner'] if result else DEFAULT_POLICY}",
+            "simulator": {
+                "status": "evaluated" if result else "needs_evaluation", "is_simulated": True,
+                "assumptions": settings.simulator, "evaluation": result,
+            },
         }
 
     if (dashboard_path / "index.html").is_file():

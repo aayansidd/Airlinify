@@ -26,6 +26,12 @@ class Rules(BaseModel):
     near_departure_uplift: float = Field(ge=0, allow_inf_nan=False)
 
 
+class Workflow(BaseModel):
+    """Guarded bulk review settings for the analyst."""
+
+    bulk_change_threshold_pct: float = Field(default=3.0, ge=0, le=100)
+
+
 class PricingConfig(BaseModel):
     """Settings for a single local client deployment."""
 
@@ -34,6 +40,7 @@ class PricingConfig(BaseModel):
     price_guardrails: Guardrails
     recommender: Rules
     simulator: dict
+    workflow: Workflow = Field(default_factory=Workflow)
 
     @model_validator(mode="after")
     def validate_airlines(self) -> "PricingConfig":

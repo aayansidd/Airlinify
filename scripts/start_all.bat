@@ -13,14 +13,9 @@ if not exist "models\v2\fare_model.joblib" (
     ".venv\Scripts\python.exe" scripts\train_fare.py
     if errorlevel 1 exit /b 1
 )
-if not exist "dashboard\dist\index.html" (
-    if not exist "dashboard\node_modules\vite" (
-        call npm.cmd --prefix dashboard ci --no-audit --no-fund
-        if errorlevel 1 exit /b 1
-    )
-    call npm.cmd --prefix dashboard run build
+if not exist "models\v2\sim_policy.json" (
+    ".venv\Scripts\python.exe" scripts\evaluate_simulator.py
     if errorlevel 1 exit /b 1
 )
-echo Dashboard and API available at http://127.0.0.1:8010
-".venv\Scripts\python.exe" -m uvicorn src.pricing.api.main:app --host 127.0.0.1 --port 8010
+".venv\Scripts\python.exe" scripts\start_all.py
 exit /b %errorlevel%

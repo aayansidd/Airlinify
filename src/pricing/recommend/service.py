@@ -1,5 +1,6 @@
 """Build public market comparisons and client-specific recommendations."""
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from math import ceil, floor
 
@@ -9,6 +10,7 @@ from src.pricing.config import PricingConfig
 from src.pricing.data.features import flight_identity, pakistan_datetime
 from src.pricing.models.fare_model import predict_expected_fare
 from src.pricing.recommend.baselines import baseline_prices
+from src.pricing.sim.demand import SimulatorSettings, simulated_draws
 
 DEFAULT_POLICY = "market_index"
 MARKET_FIELDS = [
@@ -109,12 +111,34 @@ def competitor_series(
     return output
 
 
-def recommend_flight(
+@dataclass(frozen=True)
+class FareQuote:
+    """The same snapshot inputs and price bounds used for all advisory policies."""
+
+    identity: str
+    route: str
+    departure: datetime
+    as_of: datetime
+    days: float
+    current: float
+    expected: float
+    low: int
+    high: int
+    market: dict
+    price_index: float | None
+    candidates: dict
+
+    def price(self, policy: str) -> int:
+        """Clip a policy's proposed fare to the client's PKR guardrails."""
+        return min(self.high, max(self.low, round(self.candidates[policy])))
+
+
+def prepare_quote(
     fares: pd.DataFrame, model: dict, settings: PricingConfig, *,
     origin: str, destination: str, airline: str, flight_code: str,
     departure_dt: datetime, fare_class: str, current_price: float | None = None,
-) -> dict:
-    """Recommend a client-only price using dated public comparables and guardrails."""
+) -> FareQuote:
+    """Prepare client-only quote inputs from the latest eligible public snapshot."""
     if airline != settings.client_airline:
         raise PermissionError(f"Recommendations are available for {settings.client_airline}.")
     departure = pakistan_datetime(departure_dt)
@@ -140,39 +164,65 @@ def recommend_flight(
     market = rival_snapshot(latest, airline, fare_class)
     price_index = current_price / market["median"] if market["median"] is not None else None
     candidates = baseline_prices(current_price, expected, days, market, settings.recommender)
-    raw = round(candidates[DEFAULT_POLICY])
     bounds = settings.price_guardrails
     low = max(1, ceil(bounds.floor_multiplier * expected), bounds.min_price_pkr or 0)
     high = floor(bounds.ceiling_multiplier * expected)
     if low > high:
         raise ValueError(f"The configured minimum PKR {low:,} exceeds this flight's ceiling PKR {high:,}.")
-    price = min(high, max(low, raw))
-    explanation = [f"{days:.1f} days to departure as of the latest eligible scrape."]
-    if market["median"] is None:
-        explanation.append(f"Comparable rival fares are unavailable. The expected fare is PKR {expected:,.0f}.")
+    return FareQuote(
+        identity, f"{origin}-{destination}", departure, as_of, days, current_price,
+        expected, low, high, market, price_index, candidates,
+    )
+
+
+def recommend_flight(fares: pd.DataFrame, model: dict, settings: PricingConfig, *, policy: str = DEFAULT_POLICY, **flight) -> dict:
+    """Apply a rule and compare simulated revenue at the observed and advisory prices."""
+    quote = prepare_quote(fares, model, settings, **flight)
+    raw = round(quote.candidates[policy])
+    price = quote.price(policy)
+    explanation = [f"{quote.days:.1f} days to departure as of the latest eligible scrape."]
+    if quote.market["median"] is None:
+        explanation.append(f"Comparable rival fares are unavailable. The expected fare is PKR {quote.expected:,.0f}.")
     else:
         explanation.extend([
-            f"Lowest comparable rival fare is PKR {market['lowest']:,.0f} across {market['n_rivals']} rival airlines.",
-            f"Client price is {price_index:.1%} of the comparable rival median of PKR {market['median']:,.0f}.",
+            f"Lowest comparable rival fare is PKR {quote.market['lowest']:,.0f} across {quote.market['n_rivals']} rival airlines.",
+            f"Client price is {quote.price_index:.1%} of the comparable rival median of PKR {quote.market['median']:,.0f}.",
         ])
-    explanation.append(f"The market-index rule targets {settings.recommender.target_price_index:.0%} of its reference.")
+    reasons = {
+        "keep_current": "The selected rule keeps the current price within the guardrails.",
+        "match_lowest": "The lowest-fare rule aims to match the lowest comparable public rival fare.",
+        "market_index": f"The market-index rule targets {settings.recommender.target_price_index:.0%} of its reference.",
+        "time_based": "The time-based rule raises the reference fare within the configured window near departure.",
+    }
+    explanation.append(reasons[policy])
     if price != raw:
         explanation.append(f"Guardrails moved the advisory price to PKR {price:,}.")
+    sim = SimulatorSettings.model_validate(settings.simulator)
+    draws = simulated_draws(
+        departure=quote.departure, days_to_departure=quote.days, expected_fare=quote.expected,
+        capacity=sim.seats(settings.client_airline, quote.identity, quote.route), rivals=quote.market["n_rivals"],
+        scenarios=sim.comparison_scenarios, settings=sim, seed=sim.seed,
+    )
+    current = quote.current
     return {
-        "flight_id": identity,
-        "current_price": current_price,
+        "flight_id": quote.identity,
+        "current_price": current,
         "recommended_price": price,
-        "action": "increase" if price > current_price else "decrease" if price < current_price else "hold",
-        "change_pct": round(100 * (price / current_price - 1), 2),
-        "policy_used": f"baseline:{DEFAULT_POLICY}",
-        "baseline_recommendation": {"policy": DEFAULT_POLICY, "price": raw},
-        "guardrails": {"floor": low, "ceiling": high, "applied": price != raw},
-        "expected_revenue": {"current": None, "recommended": None, "is_simulated": True},
+        "action": "increase" if price > current else "decrease" if price < current else "hold",
+        "change_pct": round(100 * (price / current - 1), 2),
+        "policy_used": f"baseline:{policy}",
+        "baseline_recommendation": {"policy": policy, "price": raw},
+        "guardrails": {"floor": quote.low, "ceiling": quote.high, "applied": price != raw},
+        "expected_revenue": {
+            "current": round(float(draws.bookings(current, sim.price_sensitivity).mean() * current), 2),
+            "recommended": round(float(draws.bookings(price, sim.price_sensitivity).mean() * price), 2),
+            "is_simulated": True,
+        },
         "explanation": explanation,
-        "competitor_snapshot": market,
-        "price_index": price_index,
-        "flag": price_flag(price_index, settings),
-        "expected_fare_pkr": round(expected, 2),
-        "as_of": as_of.isoformat(),
+        "competitor_snapshot": quote.market,
+        "price_index": quote.price_index,
+        "flag": price_flag(quote.price_index, settings),
+        "expected_fare_pkr": round(quote.expected, 2),
+        "as_of": quote.as_of.isoformat(),
         "model_version": model["metadata"]["model_version"],
     }

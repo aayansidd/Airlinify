@@ -30,6 +30,12 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
     day = "?origin=ISB&destination=KHI&date=2026-12-05"
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok", "model_version": "fixture"}
+        data_info = client.get("/data-info").json()
+        assert data_info["model_stale"] and data_info["scrape_days"] == 1
+        joblib.dump({"estimator": estimator, "metadata": {
+            "model_version": "fixture-refreshed", "data_hash": data_info["data_hash"],
+        }}, model_path)
+        assert client.get("/data-info?reload=true").json()["model_stale"] is False
         assert client.get("/routes").json()["client_airline"] == "PIA"
         market = client.get("/market-prices" + day).json()
         assert {row["airline"] for row in market} == {"Airblue", "PIA", "Qatar Airways"}
@@ -46,7 +52,9 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert advice["recommended_price"] == 28_000
         assert advice["guardrails"]["applied"]
         assert advice["competitor_snapshot"]["n_rivals"] == 1
-        assert advice["expected_revenue"] == {"current": None, "recommended": None, "is_simulated": True}
+        assert advice["expected_revenue"]["is_simulated"]
+        assert advice["expected_revenue"]["current"] > 0
+        assert advice["expected_revenue"]["recommended"] > 0
         assert client.post("/recommend", json={**body, "airline": "Airblue"}).status_code == 403
         assert client.post("/recommend", json={**body, "fare_class": "30kg"}).status_code == 404
         history = client.get("/price-history" + day + "&flight_id=2026-12-05_19:00:00_PK-301&fare_class=nil")
@@ -54,7 +62,18 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         entry = {"recommendation_id": advice["recommendation_id"], "analyst": "Fixture analyst", "decision": "edited"}
         assert client.post("/decisions", json={**entry, "final_price": 27_999}).status_code == 422
         assert client.post("/decisions", json={**entry, "final_price": 30_000}).status_code == 201
-        assert client.get("/decisions").json()[0]["advice"]["recommended_price"] == 28_000
+        old_entry = client.get("/decisions").json()[0]
+        assert old_entry["advice"]["recommended_price"] == 28_000
+        decline = {**entry, "decision": "rejected"}
+        assert client.post("/decisions", json=decline).status_code == 422
+        rejected = client.post("/decisions", json={**decline, "reason": "Market moved"}).json()
+        assert rejected["supersedes_id"] == old_entry["id"]
+        pending = client.post("/decisions", json={**entry, "decision": "pending"}).json()
+        assert pending["supersedes_id"] == rejected["id"]
+        assert client.post("/decisions/bulk", json={
+            "recommendation_ids": [advice["recommendation_id"]], "analyst": "Fixture analyst", "confirmed": True,
+        }).status_code == 422
+        assert len(client.get("/decisions").json()) == 3
         assert client.get("/model-info").json()["simulator"]["is_simulated"]
 
     other_config = tmp_path / "airblue.yaml"
