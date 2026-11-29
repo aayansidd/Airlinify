@@ -157,7 +157,7 @@ def create_app(
     @api.post("/decisions", status_code=201)
     def decide(payload: DecisionRequest):
         try:
-            return record_decision(audit_path, **payload.model_dump())
+            return record_decision(audit_path, settings.client_airline, **payload.model_dump())
         except LookupError as error:
             raise HTTPException(404, str(error)) from error
         except ValueError as error:
@@ -165,7 +165,7 @@ def create_app(
 
     @api.get("/decisions")
     def decisions():
-        return list_decisions(audit_path)
+        return list_decisions(audit_path, settings.client_airline)
 
     @api.get("/model-info")
     def model_info(request: Request):

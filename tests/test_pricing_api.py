@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from sklearn.dummy import DummyRegressor
 
 from src.pricing.api.main import create_app
+from src.pricing.config import load_config
 from src.pricing.data.features import LONG_COLUMNS
 
 
@@ -24,7 +25,8 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
     pd.DataFrame(rows, columns=LONG_COLUMNS).to_csv(fares_path, index=False)
     estimator = DummyRegressor(strategy="constant", constant=40_000).fit([[0] * 6], [40_000])
     joblib.dump({"estimator": estimator, "metadata": {"model_version": "fixture"}}, model_path)
-    app = create_app(fares_path=fares_path, model_path=model_path, audit_path=tmp_path / "audit.sqlite3")
+    audit_path = tmp_path / "audit.sqlite3"
+    app = create_app(fares_path=fares_path, model_path=model_path, audit_path=audit_path)
     day = "?origin=ISB&destination=KHI&date=2026-12-05"
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok", "model_version": "fixture"}
@@ -54,3 +56,10 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert client.post("/decisions", json={**entry, "final_price": 30_000}).status_code == 201
         assert client.get("/decisions").json()[0]["advice"]["recommended_price"] == 28_000
         assert client.get("/model-info").json()["simulator"]["is_simulated"]
+
+    other_config = tmp_path / "airblue.yaml"
+    other_config.write_text(load_config().model_copy(update={"client_airline": "Airblue"}).model_dump_json(), encoding="utf-8")
+    other = create_app(config_path=other_config, fares_path=fares_path, model_path=model_path, audit_path=audit_path)
+    with TestClient(other) as client:
+        assert client.get("/decisions").json() == []
+        assert client.post("/decisions", json={**entry, "final_price": 30_000}).status_code == 404

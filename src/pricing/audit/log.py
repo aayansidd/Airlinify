@@ -41,15 +41,15 @@ def record_recommendation(path: Path, flight: dict, advice: dict) -> str:
 
 
 def record_decision(
-    path: Path, recommendation_id: str, analyst: str, decision: str,
+    path: Path, client_airline: str, recommendation_id: str, analyst: str, decision: str,
     final_price: int | None, note: str | None,
 ) -> dict:
     """Validate the decision against saved advice and append its audit record."""
     with closing(sqlite3.connect(path)) as db, db:
-        row = db.execute("SELECT advice FROM recommendations WHERE id = ?", (recommendation_id,)).fetchone()
-        if row is None:
+        row = db.execute("SELECT flight, advice FROM recommendations WHERE id = ?", (recommendation_id,)).fetchone()
+        if row is None or json.loads(row[0])["airline"] != client_airline:
             raise LookupError("Recommendation was not found. Refresh the recommendations and try again.")
-        advice = json.loads(row[0])
+        advice = json.loads(row[1])
         if decision == "accepted":
             if final_price is not None and final_price != advice["recommended_price"]:
                 raise ValueError("Use edited to accept a different price.")
@@ -74,8 +74,8 @@ def record_decision(
     }
 
 
-def list_decisions(path: Path) -> list[dict]:
-    """Return decisions with the original request and recommendation."""
+def list_decisions(path: Path, client_airline: str) -> list[dict]:
+    """Return only the configured client's decisions and their original recommendations."""
     with closing(sqlite3.connect(path)) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute("""
@@ -83,7 +83,9 @@ def list_decisions(path: Path) -> list[dict]:
             FROM decisions JOIN recommendations ON recommendations.id = decisions.recommendation_id
             ORDER BY decisions.id DESC
         """).fetchall()
-    return [
-        {**dict(row), "flight": json.loads(row["flight"]), "advice": json.loads(row["advice"])}
-        for row in rows
-    ]
+    output = []
+    for row in rows:
+        flight = json.loads(row["flight"])
+        if flight["airline"] == client_airline:
+            output.append({**dict(row), "flight": flight, "advice": json.loads(row["advice"])})
+    return output
