@@ -1,0 +1,31 @@
+# Client served by this deployment. The demo uses PIA's observed public fares.
+client_airline: PIA
+
+# Pakistani carriers. This is a proxy for direct service until stops are verified.
+domestic_airlines: [Airblue, AirSial, Fly Jinnah, PIA, SereneAir, SouthAir]
+
+# Bounds on advisory prices relative to the expected fare.
+price_guardrails:
+  floor_multiplier: 0.7  # Minimum relative price.
+  ceiling_multiplier: 1.5  # Maximum relative price.
+  min_price_pkr: null  # Optional absolute minimum, such as an expense-based floor per seat.
+
+# Demand-simulation parameters reserved for the approved simulator phase.
+simulator:
+  capacity: 150  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  daily_arrival_rate: 8.0  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  urgency: 0.05  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  weekend_arrival_multiplier: 1.15  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  price_sensitivity: 3.0  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  leisure_sensitivity_multiplier: 1.25  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  competitor_behavior: model_fare_plus_seeded_noise  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  competitor_noise_std: 0.05  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  seed: 42  # Fixed seed for reproducible simulated results.
+
+# Rules for flagging and recommending prices against the public rival median.
+recommender:
+  over_price_index: 1.10  # A higher index flags a fare as over market.
+  under_price_index: 0.90  # A lower index flags a fare as under market.
+  target_price_index: 0.98  # Target just below the public rival median.
+  near_departure_days: 7  # Start of the time rule's price ramp.
+  near_departure_uplift: 0.10  # Maximum uplift in the time-based policy.
