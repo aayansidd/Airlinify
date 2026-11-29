@@ -11,7 +11,7 @@ import pandas as pd
 from src.pricing.config import PricingConfig, load_config
 from src.pricing.data.clean import LONG_PATH, _write_text, data_summary, read_fares
 from src.pricing.models.fare_model import MODEL_PATH
-from src.pricing.recommend.service import latest_options, prepare_quote
+from src.pricing.recommend.service import FareQuote, latest_options, prepare_quote
 from src.pricing.sim.demand import SimulatorSettings, simulated_draws
 
 POLICIES = ("keep_current", "match_lowest", "market_index", "time_based")
@@ -82,29 +82,42 @@ def _report(result: dict) -> str:
     return "\n".join(lines)
 
 
-def evaluate_simulator() -> dict:
-    """Compare rule-based quotes, run the sensitivity check, and publish a policy artifact."""
-    settings = load_config()
-    sim = SimulatorSettings.model_validate(settings.simulator)
-    data = read_fares()
-    model = joblib.load(MODEL_PATH)
-    own = data.loc[data["airline"].eq(settings.client_airline) & data["price_pkr"].gt(0) & data["fare_class"].ne("unknown")]
+def eligible_quotes(data: pd.DataFrame, model: dict, settings: PricingConfig) -> list[FareQuote]:
+    """Use one priced domestic option per route and flight, preferring no checked baggage."""
+    own = data.loc[
+        data["airline"].eq(settings.client_airline) & data["is_domestic_direct"]
+        & data["price_pkr"].gt(0) & data["fare_class"].ne("unknown")
+    ]
     per_route = [latest_options(group) for _, group in own.groupby(["origin", "destination"])]
     if not per_route:
         raise ValueError(f"No priced observations for {settings.client_airline}.")
     flights = pd.concat(per_route).assign(preferred=lambda frame: frame["fare_class"].eq("nil")).sort_values(
         ["origin", "destination", "flight_id", "preferred", "fare_class"], ascending=[True, True, True, False, True],
     ).drop_duplicates(["origin", "destination", "flight_id"])
-    quotes = [
+    return [
         prepare_quote(
             data, model, settings, origin=row.origin, destination=row.destination, airline=row.airline,
             flight_code=row.flight_code, departure_dt=row.departure_dt, fare_class=row.fare_class,
         ) for row in flights.itertuples()
     ]
+
+
+def sensitivity_variants(sim: SimulatorSettings) -> tuple[tuple[str, float], ...]:
+    """Return configured, lower and higher price-sensitivity settings."""
+    change = sim.sensitivity_change
+    return ("Configured sensitivity", 1.0), (f"Sensitivity -{change:.0%}", 1 - change), (f"Sensitivity +{change:.0%}", 1 + change)
+
+
+def evaluate_simulator() -> dict:
+    """Compare rule-based quotes, run the sensitivity check, and publish a policy artifact."""
+    settings = load_config()
+    sim = SimulatorSettings.model_validate(settings.simulator)
+    data = read_fares()
+    model = joblib.load(MODEL_PATH)
+    quotes = eligible_quotes(data, model, settings)
     rng = np.random.default_rng(sim.seed)
     frequencies = np.bincount(rng.integers(len(quotes), size=sim.evaluation_scenarios), minlength=len(quotes))
-    shifts = (("Configured sensitivity", 1.0), (f"Sensitivity -{sim.sensitivity_change:.0%}", 1 - sim.sensitivity_change),
-              (f"Sensitivity +{sim.sensitivity_change:.0%}", 1 + sim.sensitivity_change))
+    shifts = sensitivity_variants(sim)
     values = [{policy: [] for policy in POLICIES} for _ in shifts]
     factors = [{policy: [] for policy in POLICIES} for _ in shifts]
     for index, (quote, count) in enumerate(zip(quotes, frequencies, strict=True)):

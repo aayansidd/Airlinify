@@ -32,6 +32,18 @@ class Workflow(BaseModel):
     bulk_change_threshold_pct: float = Field(default=3.0, ge=0, le=100)
 
 
+class RLSettings(BaseModel):
+    """Reproducible tabular training and independent policy evaluation settings."""
+
+    training_episodes: int = Field(default=12_000, gt=0)
+    tuning_episodes: int = Field(default=1_000, gt=0)
+    heldout_episodes: int = Field(default=1_000, ge=1_000)
+    learning_rate: float = Field(default=0.10, gt=0, le=1)
+    discount: float = Field(default=0.99, ge=0, le=1)
+    initial_exploration: float = Field(default=1.0, ge=0, le=1)
+    final_exploration: float = Field(default=0.05, ge=0, le=1)
+
+
 class PricingConfig(BaseModel):
     """Settings for a single local client deployment."""
 
@@ -41,6 +53,7 @@ class PricingConfig(BaseModel):
     recommender: Rules
     simulator: dict
     workflow: Workflow = Field(default_factory=Workflow)
+    rl: RLSettings = Field(default_factory=RLSettings)
 
     @model_validator(mode="after")
     def validate_airlines(self) -> "PricingConfig":

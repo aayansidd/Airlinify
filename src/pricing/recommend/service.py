@@ -4,13 +4,16 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from math import ceil, floor
 
+import numpy as np
 import pandas as pd
 
 from src.pricing.config import PricingConfig
 from src.pricing.data.features import flight_identity, pakistan_datetime
 from src.pricing.models.fare_model import predict_expected_fare
 from src.pricing.recommend.baselines import baseline_prices
+from src.pricing.rl.qlearn import greedy_action
 from src.pricing.sim.demand import SimulatorSettings, simulated_draws
+from src.pricing.sim.env import PRICE_CHANGES, initial_state
 
 DEFAULT_POLICY = "market_index"
 MARKET_FIELDS = [
@@ -130,7 +133,11 @@ class FareQuote:
 
     def price(self, policy: str) -> int:
         """Clip a policy's proposed fare to the client's PKR guardrails."""
-        return min(self.high, max(self.low, round(self.candidates[policy])))
+        return self.clip_price(self.candidates[policy])
+
+    def clip_price(self, proposed: float) -> int:
+        """Round and cap a proposed price consistently for all policies."""
+        return min(self.high, max(self.low, round(proposed)))
 
 
 def prepare_quote(
@@ -175,11 +182,16 @@ def prepare_quote(
     )
 
 
-def recommend_flight(fares: pd.DataFrame, model: dict, settings: PricingConfig, *, policy: str = DEFAULT_POLICY, **flight) -> dict:
-    """Apply a rule and compare simulated revenue at the observed and advisory prices."""
+def recommend_flight(
+    fares: pd.DataFrame, model: dict, settings: PricingConfig, *, policy: str = DEFAULT_POLICY,
+    fixed_multiplier: float = 1.0, q_table: np.ndarray | None = None, **flight,
+) -> dict:
+    """Serve a bounded advisory price and compare its hypothetical fixed-quote outcome."""
     quote = prepare_quote(fares, model, settings, **flight)
-    raw = round(quote.candidates[policy])
-    price = quote.price(policy)
+    sim = SimulatorSettings.model_validate(settings.simulator)
+    capacity = sim.seats(settings.client_airline, quote.identity, quote.route)
+    baseline = round(quote.current * fixed_multiplier) if policy == "fixed_multiplier" else round(quote.candidates[policy])
+    raw, policy_used = baseline, f"baseline:{policy}"
     explanation = [f"{quote.days:.1f} days to departure as of the latest eligible scrape."]
     if quote.market["median"] is None:
         explanation.append(f"Comparable rival fares are unavailable. The expected fare is PKR {quote.expected:,.0f}.")
@@ -193,30 +205,43 @@ def recommend_flight(fares: pd.DataFrame, model: dict, settings: PricingConfig, 
         "match_lowest": "The lowest-fare rule aims to match the lowest comparable public rival fare.",
         "market_index": f"The market-index rule targets {settings.recommender.target_price_index:.0%} of its reference.",
         "time_based": "The time-based rule raises the reference fare within the configured window near departure.",
+        "fixed_multiplier": f"The fixed rule quotes {fixed_multiplier:.2f}× the current listed fare before applying guardrails.",
     }
-    explanation.append(reasons[policy])
+    if q_table is not None and quote.days > 0:
+        action = greedy_action(q_table, initial_state(quote, capacity))
+        change = PRICE_CHANGES[action]
+        raw, policy_used = round(quote.current * (1 + change)), "rl:q_learning"
+        explanation.append(f"The Simulated Q-learning policy selected a {change:+.0%} first price step under the configured capacity assumption.")
+    else:
+        explanation.append(reasons[policy])
+    price = quote.clip_price(raw)
     if price != raw:
         explanation.append(f"Guardrails moved the advisory price to PKR {price:,}.")
-    sim = SimulatorSettings.model_validate(settings.simulator)
     draws = simulated_draws(
         departure=quote.departure, days_to_departure=quote.days, expected_fare=quote.expected,
-        capacity=sim.seats(settings.client_airline, quote.identity, quote.route), rivals=quote.market["n_rivals"],
+        capacity=capacity, rivals=quote.market["n_rivals"],
         scenarios=sim.comparison_scenarios, settings=sim, seed=sim.seed,
     )
     current = quote.current
+    current_seats = float(draws.bookings(current, sim.price_sensitivity).mean())
+    advised_seats = float(draws.bookings(price, sim.price_sensitivity).mean())
     return {
         "flight_id": quote.identity,
         "current_price": current,
         "recommended_price": price,
         "action": "increase" if price > current else "decrease" if price < current else "hold",
         "change_pct": round(100 * (price / current - 1), 2),
-        "policy_used": f"baseline:{policy}",
-        "baseline_recommendation": {"policy": policy, "price": raw},
+        "policy_used": policy_used,
+        "baseline_recommendation": {"policy": policy, "price": baseline},
         "guardrails": {"floor": quote.low, "ceiling": quote.high, "applied": price != raw},
         "expected_revenue": {
-            "current": round(float(draws.bookings(current, sim.price_sensitivity).mean() * current), 2),
-            "recommended": round(float(draws.bookings(price, sim.price_sensitivity).mean() * price), 2),
+            "current": round(current_seats * current, 2),
+            "recommended": round(advised_seats * price, 2),
             "is_simulated": True,
+        },
+        "simulated_bookings": {
+            "current": current_seats, "recommended": advised_seats, "capacity": capacity,
+            "scenarios": sim.comparison_scenarios, "booking_window_days": quote.days, "is_simulated": True,
         },
         "explanation": explanation,
         "competitor_snapshot": quote.market,

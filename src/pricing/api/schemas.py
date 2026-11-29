@@ -69,6 +69,17 @@ class CompetitorSnapshot(BaseModel):
     n_rivals: int
 
 
+class SimulatedBookings(BaseModel):
+    """Hypothetical mean seats and comparison setup for the two fixed quotes."""
+
+    current: float
+    recommended: float
+    capacity: int
+    scenarios: int
+    booking_window_days: float
+    is_simulated: Literal[True]
+
+
 class RecommendationResponse(BaseModel):
     """Return a guardrailed advisory price and enough evidence to explain it."""
 
@@ -82,6 +93,7 @@ class RecommendationResponse(BaseModel):
     baseline_recommendation: BaselineRecommendation
     guardrails: PriceBounds
     expected_revenue: SimulatedRevenue
+    simulated_bookings: SimulatedBookings
     explanation: list[str]
     competitor_snapshot: CompetitorSnapshot
     price_index: float | None

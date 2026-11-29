@@ -1,6 +1,10 @@
 """Exercise the v2 public market, recommendation, and audit contract."""
 
+import hashlib
+import json
+
 import joblib
+import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 from sklearn.dummy import DummyRegressor
@@ -8,6 +12,8 @@ from sklearn.dummy import DummyRegressor
 from src.pricing.api.main import create_app
 from src.pricing.config import load_config
 from src.pricing.data.features import LONG_COLUMNS
+from src.pricing.rl.policy import COMPARISON_POLICIES, STUDY_VERSION, study_settings_hash
+from src.pricing.rl.qlearn import Q_SHAPE
 
 
 def test_client_day_can_be_reviewed_and_audited(tmp_path):
@@ -26,7 +32,9 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
     estimator = DummyRegressor(strategy="constant", constant=40_000).fit([[0] * 6], [40_000])
     joblib.dump({"estimator": estimator, "metadata": {"model_version": "fixture"}}, model_path)
     audit_path = tmp_path / "audit.sqlite3"
-    app = create_app(fares_path=fares_path, model_path=model_path, audit_path=audit_path)
+    study_path, table_path = tmp_path / "study.json", tmp_path / "q_table.npy"
+    app = create_app(fares_path=fares_path, model_path=model_path, audit_path=audit_path,
+                     rl_study_path=study_path, q_table_path=table_path)
     day = "?origin=ISB&destination=KHI&date=2026-12-05"
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok", "model_version": "fixture"}
@@ -55,6 +63,8 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert advice["expected_revenue"]["is_simulated"]
         assert advice["expected_revenue"]["current"] > 0
         assert advice["expected_revenue"]["recommended"] > 0
+        assert advice["simulated_bookings"]["is_simulated"]
+        assert 0 < advice["simulated_bookings"]["recommended"] <= advice["simulated_bookings"]["capacity"]
         assert client.post("/recommend", json={**body, "airline": "Airblue"}).status_code == 403
         assert client.post("/recommend", json={**body, "fare_class": "30kg"}).status_code == 404
         history = client.get("/price-history" + day + "&flight_id=2026-12-05_19:00:00_PK-301&fare_class=nil")
@@ -75,6 +85,35 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         }).status_code == 422
         assert len(client.get("/decisions").json()) == 3
         assert client.get("/model-info").json()["simulator"]["is_simulated"]
+
+        table = np.zeros(Q_SHAPE)
+        table[..., -1] = 1.0
+        np.save(table_path, table)
+        study = {
+            "study_version": STUDY_VERSION, "data_hash": data_info["data_hash"], "model_version": "fixture-refreshed",
+            "settings_hash": study_settings_hash(load_config()), "heldout_episodes": 1000, "eligible": True,
+            "best_serving_baseline": "fixed_multiplier", "fixed_multiplier": 1.05,
+            "q_table_sha256": hashlib.sha256(table_path.read_bytes()).hexdigest(),
+            "variants": [{"policies": [{"policy": policy, "mean_revenue": 11 if policy == "q_learning" else 10}
+                                       for policy in COMPARISON_POLICIES]} for _ in range(3)],
+        }
+        study_path.write_text(json.dumps(study), encoding="utf-8")
+        served = client.post("/recommend", json=body).json()
+        assert (served["policy_used"], served["recommended_price"]) == ("rl:q_learning", 36_300)
+        assert served["baseline_recommendation"] == {"policy": "fixed_multiplier", "price": 34_650}
+        assert client.get("/model-info").json()["rl"]["status"] == "served"
+        table_path.write_bytes(b"invalid table")
+        assert client.get("/model-info").json()["rl"]["status"] == "table_unavailable"
+        assert client.post("/recommend", json=body).json()["policy_used"] == "baseline:fixed_multiplier"
+        study["eligible"] = False
+        study["variants"][1]["policies"][-1]["mean_revenue"] = 10  # A sensitivity tie fails the strict gate.
+        study_path.write_text(json.dumps(study), encoding="utf-8")
+        assert client.get("/model-info").json()["rl"]["status"] == "baseline_retained"
+        assert client.post("/recommend", json=body).json()["recommended_price"] == 34_650
+        study["data_hash"] = "stale"
+        study_path.write_text(json.dumps(study), encoding="utf-8")
+        assert client.get("/model-info").json()["rl"]["status"] == "needs_evaluation"
+        assert client.post("/recommend", json=body).json()["policy_used"] == "baseline:market_index"
 
     other_config = tmp_path / "airblue.yaml"
     other_config.write_text(load_config().model_copy(update={"client_airline": "Airblue"}).model_dump_json(), encoding="utf-8")

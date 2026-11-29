@@ -46,6 +46,7 @@ class BookingDraws:
 
     capacity: int
     reference: np.ndarray
+    lowest: np.ndarray
     purchase_uniforms: np.ndarray
     arrivals_mask: np.ndarray
     urgency: np.ndarray
@@ -73,11 +74,12 @@ def simulated_draws(
     arrivals = rng.poisson(rates, size=(scenarios, len(left)))
     rival_count = max(rivals, settings.fallback_rival_count)
     noise = rng.normal(0, settings.competitor_noise_std, size=(scenarios, len(left), rival_count))
-    reference = np.median(np.maximum(1, expected_fare * (1 + noise)), axis=2)
+    rival_prices = np.maximum(1, expected_fare * (1 + noise))
+    reference = np.median(rival_prices, axis=2)
     width = int(arrivals.max(initial=0))
     uniforms = rng.random((scenarios, len(left), width))
     return BookingDraws(
-        capacity, reference, uniforms, np.arange(width) < arrivals[..., None],
+        capacity, reference, rival_prices.min(axis=2), uniforms, np.arange(width) < arrivals[..., None],
         settings.purchase_intercept + settings.urgency * elapsed,
         settings.leisure_sensitivity_multiplier if departure.weekday() >= 5 else 1.0,
     )

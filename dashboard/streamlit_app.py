@@ -12,17 +12,32 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.pricing.audit.log import REJECT_REASONS
+from src.pricing.rl.policy import POLICY_LABELS
 
 API = os.environ.get("AIRLINIFY_API_URL", "http://127.0.0.1:8010")
 TABS = ["Overview", "Market Fares", "Recommendations", "Simulation", "Model & Data"]
 REVIEW_VIEWS = ["Review queue", "Decision history"]
 STATUSES = {"pending": "Pending", "accepted": "Accepted", "edited": "Edited", "rejected": "Rejected"}
 STATUS_COLORS = {"Pending": "orange", "Accepted": "green", "Edited": "blue", "Rejected": "red"}
-POLICIES = {
-    "keep_current": "Keep current", "match_lowest": "Match lowest",
-    "market_index": "Index to median", "time_based": "Time-based",
-}
 FLAGS = {"over": "Over market", "under": "Under market", "in_line": "In line", "unbenchmarked": "No rival benchmark"}
+ASSUMPTION_GUIDE = {
+    "capacity": ("Default seats", "Seats available at the start of a Simulated booking window."),
+    "capacity_by_airline": ("Seats by airline", "Replaces the default capacity for a carrier."),
+    "capacity_by_flight": ("Seats by flight", "Replaces the airline or default capacity for a particular flight."),
+    "daily_arrival_rate": ("Starting arrivals per day", "Average number of Simulated shoppers at the start of the window."),
+    "urgency": ("Urgency per day", "As days pass, increases both the average shopper count and the chance each shopper buys."),
+    "weekend_arrival_multiplier": ("Weekend arrivals multiplier", "Applies to shopper counts on Saturdays and Sundays."),
+    "price_sensitivity": ("Price sensitivity", "Stronger sensitivity means fewer purchases above the rival median and more below it."),
+    "leisure_sensitivity_multiplier": ("Weekend departure sensitivity multiplier", "Increases the price response for flights departing on weekends."),
+    "competitor_behavior": ("Rival price assumption", "Each Simulated rival fare starts from the fare model's estimate and adds random noise."),
+    "competitor_noise_std": ("Rival price noise", "Typical size of the random price movement as a share of the estimated fare."),
+    "seed": ("Random seed", "Repeating the experiment with this seed reproduces the same Simulated draws."),
+    "purchase_intercept": ("Starting purchase log-odds", "A value of zero means a 50% chance of purchase at the rival median before urgency."),
+    "evaluation_scenarios": ("Phase 5 episodes", "Number of Simulated flights for each fixed-quote rule."),
+    "comparison_scenarios": ("Per-flight runs", "Number of matched Simulated booking paths for the current and advisory fares."),
+    "sensitivity_change": ("Sensitivity test change", "The study decreases and increases price sensitivity by this percentage."),
+    "fallback_rival_count": ("Minimum rival count", "Smallest number of Simulated rivals used when drawing the market reference."),
+}
 
 
 class ApiError(Exception):
@@ -71,6 +86,11 @@ def advice_for_day(route: dict, day: str, rows: list[dict], revision: str):
 def money(value) -> str:
     """Format a PKR amount while representing missing amounts explicitly."""
     return f"PKR {value:,.0f}" if value is not None else "—"
+
+
+def policy_label(value: str) -> str:
+    """Translate policy codes returned by the API into analyst-facing names."""
+    return POLICY_LABELS.get(value.split(":")[-1], "Unavailable")
 
 
 def fare_label(value: str) -> str:
@@ -223,7 +243,7 @@ def decision_detail(row: dict, status: str, analyst: str) -> None:
         st.caption(f"Departs {row['departure_dt'][11:16]} PKT · {FLAGS[row['flag']]}")
         st.markdown(f"{money(row['current_price'])} → **{money(row['recommended_price'])}** ({row['change_pct']:+.1f}%)")
         low, high = row["guardrails"]["floor"], row["guardrails"]["ceiling"]
-        st.caption(f"Allowed price range · {money(low)} to {money(high)}")
+        st.caption(f"Allowed price range · {money(low)} to {money(high)} · {policy_label(row['policy_used'])}")
         if row["explanation"]:
             st.write(row["explanation"][0])
         if len(row["explanation"]) > 1:
@@ -427,70 +447,166 @@ def price_history(row: dict, route: dict, day: str, revision: str) -> None:
     st.caption("Green line = client fare · Blue band = public rival range")
 
 
-def simulation_panel(advice: list[dict], metadata: dict) -> None:
-    """Show hypothetical current-versus-advisory outcomes and rule rankings."""
+def flight_simulation(advice: list[dict]) -> None:
+    """Explain the fixed-price comparison for the selected flight."""
     with st.container(border=True, key="sim_comparison"):
-        st.subheader("Simulated revenue comparison", help="Mean hypothetical bookings times the quoted price. The simulator holds each price to departure and caps bookings at simulated capacity.")
+        st.subheader("Simulated revenue comparison", help="Compare two fixed fares for one flight. Each mean uses the same seeded arrivals, rival prices and purchase draws.")
+        st.caption("Each fare is held through departure. Revenue means ticket receipts before expenses.")
         row = select_client_option(advice, "Flight and baggage for simulation", "sim_option")
-        result = row["expected_revenue"] if row else {}
-        if result and result.get("is_simulated") is True and result["current"] is not None and result["recommended"] is not None:
-            a, b, c = st.columns(3)
-            a.metric("Simulated current revenue", money(result["current"]), help="Mean of seeded simulated episodes at the current listed price.")
-            b.metric("Simulated recommended revenue", money(result["recommended"]), help="Mean of the same simulated episodes at the advisory price.")
-            c.metric("Simulated revenue change", money(result["recommended"] - result["current"]), help="Simulated recommended revenue minus simulated current revenue.")
-        else:
+        result = row.get("expected_revenue", {}) if row else {}
+        if result.get("is_simulated") is not True or result["current"] is None or result["recommended"] is None:
             st.info("No Simulated revenue comparison is available for this selection.")
-    st.subheader("Simulated policy evaluation", help="The rule with the highest mean Simulated revenue is served while data, model and settings match.")
+            return
+        current, recommended = result["current"], result["recommended"]
+        gain = recommended - current
+        a, b, c = st.columns(3)
+        a.metric("Simulated current revenue", money(current), help="Average ticket receipts at the current listed price.")
+        b.metric("Simulated advisory revenue", money(recommended), help="Average ticket receipts on the same draws at the advisory price.")
+        c.metric("Simulated revenue change", f"PKR {gain:+,.0f}", delta=f"{gain / current:+.1%}" if current else None,
+                 help="Advisory minus current Simulated revenue. Percent change divides that difference by current Simulated revenue.")
+        bookings = row.get("simulated_bookings", {})
+        if bookings.get("is_simulated") is True:
+            capacity = bookings["capacity"]
+            comparison = pd.DataFrame([
+                {"Measure": "Quoted fare", "Current price": money(row["current_price"]), "Advisory price": money(row["recommended_price"])},
+                {"Measure": "Mean Simulated seats sold", "Current price": f"{bookings['current']:.1f}", "Advisory price": f"{bookings['recommended']:.1f}"},
+                {"Measure": "Mean Simulated load factor", "Current price": f"{bookings['current'] / capacity:.1%}",
+                 "Advisory price": f"{bookings['recommended'] / capacity:.1%}"},
+            ])
+            st.dataframe(comparison, hide_index=True, height="auto")
+            st.caption(f"{bookings['scenarios']:,} Simulated runs per quote · {bookings['booking_window_days']:.1f}-day window from the last eligible scrape · "
+                       f"{capacity} Simulated seats at the start. Load factor is seats sold divided by capacity.")
+
+
+def policy_table(rows: list[dict]) -> None:
+    """Show comparable simulated policy outcomes and readable metric definitions."""
+    frame = pd.DataFrame([{
+        "Policy": policy_label(row["policy"]), "Mean Simulated revenue PKR": round(row["mean_revenue"]),
+        "Simulated revenue SD PKR": round(row["std_revenue"]), "Mean Simulated load %": 100 * row["mean_load_factor"],
+        **({"Mean Simulated seats sold": row["mean_seats"]} if "mean_seats" in row else {}),
+    } for row in sorted(rows, key=lambda item: item["mean_revenue"], reverse=True)])
+    st.dataframe(frame, hide_index=True, height="auto", column_config={
+        "Mean Simulated revenue PKR": st.column_config.NumberColumn(format="localized", help="Average ticket receipts per run, before expenses."),
+        "Simulated revenue SD PKR": st.column_config.NumberColumn(format="localized", help="How widely revenue varies across runs. A larger SD means more variation."),
+        "Mean Simulated load %": st.column_config.NumberColumn(format="%.1f%%", help="Mean share of available Simulated seats sold."),
+        "Mean Simulated seats sold": st.column_config.NumberColumn(format="%.1f", help="Average number of seats sold per Simulated run."),
+    })
+
+
+def rl_evaluation(metadata: dict, study: dict) -> None:
+    """Explain held-out performance, the sensitivity gate, and the policy in use."""
+    st.subheader("Simulated policy evaluation", help="All policies use the same Simulated booking paths for held-out departure dates. The API uses Q-learning only when it beats every comparator under all three demand settings.")
+    served = policy_label(metadata.get("current_policy", ""))
+    status = metadata["rl"]["status"]
+    summary = {
+        "served": "Q-learning beat every comparator at all three sensitivity settings.",
+        "baseline_retained": "Q-learning missed the requirement to beat every comparator at all three sensitivity settings.",
+        "table_unavailable": "The evaluated Q-table is unavailable. The API is using the strongest deterministic baseline.",
+    }
+    if metadata["current_policy"] == "baseline:fixed_multiplier":
+        served += f" ({study['fixed_multiplier']:.2f}× the listed fare, within guardrails)"
+    st.info(f"**Advisory policy in use · {served}.** {summary[status]}")
+    trials = study["heldout_episodes"]
+    scenarios = study["partitions"]["heldout"]
+    st.caption(f"{trials:,} Simulated episodes per setting across {scenarios['flights']} held-out flights departing "
+               f"{scenarios['start']} to {scenarios['end']}. These flights were reserved for testing.")
+    if "earliest_lead_days" in scenarios:
+        st.caption(f"Booking windows from the last eligible scrape ranged from {scenarios['earliest_lead_days']:.1f} to "
+                   f"{scenarios['longest_lead_days']:.1f} days. Long windows can lead to high Simulated load factors.")
+    labels = {variant["label"]: variant for variant in study["variants"]}
+    selected = st.segmented_control("Simulated price sensitivity", list(labels), default=next(iter(labels)), required=True,
+                                    help="How strongly a price increase reduces purchase probability. Only this assumption changes across settings.")
+    variant = labels[selected]
+    lift = variant["lift_pct"]
+    a, b, c = st.columns(3)
+    a.metric("Simulated winner", policy_label(variant["winner"]), help="Policy with the highest mean Simulated revenue at this sensitivity.", border=True)
+    b.metric("Simulated Q-learning gap", f"PKR {variant['lift_pkr']:+,.0f}", delta=f"{lift:+.2f}%" if lift is not None else None,
+             help=f"Mean revenue for Q-learning minus the strongest comparator here, {policy_label(variant['best_baseline'])}.", border=True)
+    c.metric("Simulated Q-learning win rate", f"{variant['paired_win_rate']:.1%}",
+             help="Share of matched Simulated episodes where Q-learning earned strictly more than that comparator.", border=True)
+    policy_table(variant["policies"])
+    st.caption("Mean revenue is the average per run. SD is the spread of revenues across runs. Load factor is the share of Simulated capacity sold.")
+    with st.expander("How the policies and test work"):
+        st.markdown(
+            f"- **Fixed multiplier** holds {study['fixed_multiplier']:.2f}× the starting fare, within guardrails. The multiplier was chosen using separate tuning flights.\n"
+            "- **Keep current** holds the initial fare. **Match lowest**, **Index to median**, and **Time-based** update their quotes using the rival reference and their rule.\n"
+            "- **Q-learning** chooses a daily −10%, −5%, hold, +5%, or +10% step from time left, Simulated inventory, price position, and weekday. **Random control** chooses among the same steps randomly.\n"
+            "- Rival inputs start with the public market reference when available. Subsequent rival prices, sales, and revenues are Simulated. The test compares policies through departure. The API gives an analyst one advisory quote at a time."
+        )
+
+
+def simulation_panel(advice: list[dict], metadata: dict) -> None:
+    """Show the selected flight's fixed quote and the available policy experiment."""
+    flight_simulation(advice)
+    study = metadata.get("rl", {}).get("evaluation")
+    if study:
+        rl_evaluation(metadata, study)
+        return
+    st.subheader("Simulated rule comparison", help="Fixed-quote benchmark for the explainable pricing rules. A current held-out RL evaluation appears here after it is run.")
     evaluation = metadata.get("simulator", {}).get("evaluation")
     if not evaluation:
         st.warning("Simulated policy ranking needs evaluation. Run scripts/evaluate_simulator.py.")
         return
     variants = evaluation["variants"]
     st.caption(f"{evaluation['scenarios']:,} Simulated episodes across {evaluation['flight_count']} observed flights")
-    frame = pd.DataFrame([{
-        "Policy": POLICIES[row["policy"]], "Mean Simulated revenue PKR": row["mean_revenue"],
-        "Simulated revenue SD PKR": row["std_revenue"], "Mean Simulated load %": 100 * row["mean_load_factor"],
-    } for row in variants[0]["policies"]])
-    st.dataframe(frame.sort_values("Mean Simulated revenue PKR", ascending=False), hide_index=True, column_config={
-        "Mean Simulated revenue PKR": st.column_config.NumberColumn(format="accounting"),
-        "Simulated revenue SD PKR": st.column_config.NumberColumn(format="accounting"),
-        "Mean Simulated load %": st.column_config.NumberColumn(format="%.1f%%"),
-    })
+    policy_table(variants[0]["policies"])
     changes_winner = any(variant["winner"] != evaluation["winner"] for variant in variants)
     summary = "the winning policy changes" if changes_winner else "the same policy wins"
     with st.expander(f"Simulated sensitivity · {summary}"):
         for variant in variants:
-            st.write(f"**{variant['label']}** · {POLICIES[variant['winner']]}")
+            st.write(f"**{variant['label']}** · {policy_label(variant['winner'])}")
 
 
 def model_panel(info: dict, metadata: dict) -> None:
     """Explain model freshness, holdout accuracy and simulated assumptions."""
-    st.subheader("Fare model and data", help="Shows the archive fingerprint and the approved training model. A different fingerprint means the model is stale.")
+    st.subheader("Fare model and data", help="The fare model estimates listed prices. The selected policy uses those estimates and public fares to advise on a quote.")
     with st.container(border=True):
         a, b, c = st.columns(3)
         a.metric("Model freshness", "Needs retraining" if info["model_stale"] else "Current" if info["model_version"] else "Unavailable",
                  help="Current means the model was trained on the processed archive's data fingerprint.")
-        b.metric("Served rule", POLICIES.get(metadata.get("current_policy", "").removeprefix("baseline:"), "Unavailable"),
-                 help="Rule currently used for advisory prices. The market-index fallback applies when the Simulated evaluation is stale.")
+        b.metric("Advisory policy", policy_label(metadata.get("current_policy", "")),
+                 help="Policy used to suggest today's price. Open Simulation to see how it was selected.")
         c.metric("Scrape coverage", f"{info['scrape_days']} days", help="Distinct dates on which public fares were observed.")
         st.caption(f"Model version · {info['model_version'] or 'Unavailable'}")
         st.button("Reload data", key="model_reload", on_click=request_data_reload,
                   help="Rereads processed fares. Use the refresh script to ingest raw files or retrain.")
         st.caption(f"{info['rows']:,} processed observations · Refreshed {info['last_refreshed'][:16].replace('T', ' ')} UTC")
-    st.caption("Observed fares are public listings. Lead time, calendar date, and scrape coverage remain intertwined.")
-    with st.expander("Fare-model holdout metrics"):
-        metrics = metadata.get("metrics", [])
-        if metrics:
-            st.dataframe(pd.DataFrame(metrics).rename(columns={"mae_pkr": "MAE PKR", "rmse_pkr": "RMSE PKR"}), hide_index=True)
-        else:
+    st.caption("The model sees public listed fares. Lead time, calendar date, and scrape coverage remain intertwined.")
+    st.subheader("Fare prediction accuracy", help="These errors compare estimated prices with public listings reserved for testing. Smaller errors are better.")
+    metrics = metadata.get("metrics", [])
+    overall = next((row for row in metrics if row["airline"] == "Overall" and row["model"] == "LightGBM"), None)
+    if overall:
+        a, b, c = st.columns(3)
+        a.metric("Average error (MAE)", money(overall["mae_pkr"]), help="Average absolute difference between prediction and listing.", border=True)
+        b.metric("Large-error measure (RMSE)", money(overall["rmse_pkr"]), help="Root mean squared error. It penalizes bigger pricing misses more than MAE.", border=True)
+        c.metric("Average percent error (MAPE)", f"{overall['mape_pct']:.1f}%", help="Average of each absolute error divided by its listed fare.", border=True)
+        split = metadata.get("split", {})
+        st.caption(f"LightGBM · {overall['rows']:,} held-out listed fares · Departures from {split.get('departure_cutoff', '—')}"
+                   + (f" · Scrapes from {split['scrape_cutoff']}" if split.get("scrape_cutoff") else ""))
+    with st.expander("Accuracy by model and airline"):
+        if not metrics:
             st.info("Model metrics are unavailable.")
+        else:
+            st.dataframe(pd.DataFrame(metrics).rename(columns={"airline": "Airline", "model": "Model", "rows": "Test fares",
+                         "mae_pkr": "MAE PKR", "rmse_pkr": "RMSE PKR", "mape_pct": "MAPE %", "r2": "R²"}), hide_index=True,
+                         column_config={"R²": st.column_config.NumberColumn(format="%.3f", help="1 is a perfect fit, 0 is as good as predicting the mean, and negative is worse than the mean.")})
     with st.container(border=True, key="simulation_assumptions"):
         st.subheader("Simulated demand assumptions", help="All parameters are hypothetical. No real DCS loads calibrated them.")
-        st.write("Simulated rivals follow the fare model plus seeded noise. The horizon starts at the latest eligible observed snapshot.")
+        st.write("Each booking window starts at the latest eligible scrape. The simulator draws a number of shoppers and a chance of purchase for each shopper. Price, time, and weekday affect those draws.")
         assumptions = metadata.get("simulator", {}).get("assumptions", {})
-        for key, value in assumptions.items():
-            display = str(value) if not isinstance(value, dict) else ", ".join(f"{name}: {amount}" for name, amount in value.items()) or "None"
-            st.write(f"**Simulated {key.replace('_', ' ')}** · {display}")
+        if not assumptions:
+            st.info("Simulated demand settings are unavailable.")
+        for key, (name, meaning) in ASSUMPTION_GUIDE.items():
+            if key not in assumptions:
+                continue
+            value = assumptions[key]
+            if key in {"competitor_noise_std", "sensitivity_change"}:
+                value = f"{value:.0%}"
+            elif key == "competitor_behavior":
+                value = "Estimated fare plus noise"
+            elif isinstance(value, dict):
+                value = ", ".join(f"{label} · {amount}" for label, amount in value.items()) or "None configured"
+            st.markdown(f"**{name} · {value}**  \n{meaning}")
 
 
 def workspace_shortcuts() -> None:
@@ -524,7 +640,7 @@ def main() -> None:
         if reload:
             read_cached.clear()
             advice_for_day.clear()
-        revision = f"{info['data_hash']}:{info['model_version']}"
+        revision = f"{info['data_hash']}:{info['model_version']}:{info.get('policy_version', '')}"
         catalog = read_cached("/routes", {}, revision)
     except ApiError as error:
         st.error(str(error))

@@ -20,6 +20,7 @@ from src.pricing.models.fare_model import MODEL_PATH
 from src.pricing.recommend.service import (
     DEFAULT_POLICY, MARKET_FIELDS, NoMarketData, competitor_series, day_prices, latest_options, recommend_flight,
 )
+from src.pricing.rl.policy import Q_TABLE_PATH, STUDY_PATH, active_study, promoted_table
 from src.pricing.sim.evaluate import POLICY_PATH, active_evaluation
 
 Airport = Annotated[str, Query(pattern=r"^[A-Z]{3}$")]
@@ -36,6 +37,8 @@ def create_app(
     model_path: Path = MODEL_PATH,
     audit_path: Path = AUDIT_PATH,
     dashboard_path: Path = DEFAULT_DASHBOARD,
+    rl_study_path: Path = STUDY_PATH,
+    q_table_path: Path = Q_TABLE_PATH,
 ) -> FastAPI:
     """Create a single-client app using local data, model, and audit paths."""
     settings = load_config(config_path)
@@ -80,12 +83,16 @@ def create_app(
     def cached_data_info(modified_ns: int):
         return data_summary(cached_fares(modified_ns), fares_path)
 
-    def evaluation(model: dict):
+    def policies(model: dict):
+        """Resolve the current experiment, fallback rule and verified learned table once per request."""
         try:
             data_hash = cached_data_info(fares_path.stat().st_mtime_ns)["data_hash"]
         except (OSError, ValueError):
-            return None
-        return active_evaluation(POLICY_PATH, settings, model, data_hash)
+            return None, None, DEFAULT_POLICY, None
+        rules = active_evaluation(POLICY_PATH, settings, model, data_hash)
+        study = active_study(rl_study_path, settings, model, data_hash)
+        fallback = study["best_serving_baseline"] if study else rules["winner"] if rules else DEFAULT_POLICY
+        return rules, study, fallback, promoted_table(q_table_path, study)
 
     @api.get("/data-info")
     def data_info(reload: bool = False):
@@ -104,13 +111,20 @@ def create_app(
         except (OSError, KeyError, ValueError) as error:
             raise HTTPException(503, "Fare data unavailable. Run python scripts/refresh_data.py.") from error
         try:
-            metadata = read_model()["metadata"]
+            model = read_model()
+            metadata = model["metadata"]
+            _, study, fallback, table = policies(model)
+            policy_version = f"rl:{study['q_table_sha256']}" if table is not None else f"baseline:{fallback}"
+            if fallback == "fixed_multiplier" and table is None:
+                policy_version += f":{study['fixed_multiplier']}"
         except HTTPException:
             metadata = {}
+            policy_version = None
         return {
             **summary, "last_refreshed": last_refreshed,
             "model_version": metadata.get("model_version"),
             "model_stale": metadata.get("data_hash") != summary["data_hash"],
+            "policy_version": policy_version,
         }
 
     @api.get("/health")
@@ -188,17 +202,21 @@ def create_app(
     @api.post("/recommend", response_model=RecommendationResponse)
     def recommend(payload: RecommendationRequest, request: Request):
         model = _model(request)
-        result = evaluation(model)
+        _, study, fallback, table = policies(model)
         try:
-            policy = result["winner"] if result else DEFAULT_POLICY
-            advice = recommend_flight(fares(), model, settings, policy=policy, **payload.model_dump())
+            advice = recommend_flight(
+                fares(), model, settings, policy=fallback, q_table=table,
+                fixed_multiplier=study["fixed_multiplier"] if study else 1.0, **payload.model_dump(),
+            )
         except NoMarketData as error:
             raise HTTPException(404, str(error)) from error
         except PermissionError as error:
             raise HTTPException(403, str(error)) from error
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        identity = record_recommendation(audit_path, payload.model_dump(mode="json"), advice)
+        # Extra comparison metrics must not change the ID or review state of an identical quote.
+        audited = {key: value for key, value in advice.items() if key != "simulated_bookings"}
+        identity = record_recommendation(audit_path, payload.model_dump(mode="json"), audited)
         return {**advice, "recommendation_id": identity}
 
     @api.post("/decisions", status_code=201)
@@ -229,14 +247,18 @@ def create_app(
     @api.get("/model-info")
     def model_info(request: Request):
         model = _model(request)
-        result = evaluation(model)
+        rules, study, fallback, table = policies(model)
+        status = "needs_evaluation"
+        if study:
+            status = "baseline_retained" if not study["eligible"] else "table_unavailable" if table is None else "served"
         return {
             **model["metadata"],
-            "current_policy": f"baseline:{result['winner'] if result else DEFAULT_POLICY}",
+            "current_policy": "rl:q_learning" if table is not None else f"baseline:{fallback}",
             "simulator": {
-                "status": "evaluated" if result else "needs_evaluation", "is_simulated": True,
-                "assumptions": settings.simulator, "evaluation": result,
+                "status": "evaluated" if rules else "needs_evaluation", "is_simulated": True,
+                "assumptions": settings.simulator, "evaluation": rules,
             },
+            "rl": {"status": status, "is_simulated": True, "evaluation": study},
         }
 
     if (dashboard_path / "index.html").is_file():

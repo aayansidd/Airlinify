@@ -26,19 +26,20 @@ The audit migration adds nullable `reason` and `supersedes_id` columns and an in
 
 The pipeline keeps timestamped listings in `data/processed/fares_long.csv` and prints ten prices for manual spot-checking. The workbook data currently spans seven unevenly sampled scrape dates. Time to departure remains confounded with the departure and scrape dates, and with a single scrape day those dates would be inseparable. Prices are listings. Baggage and airline are intertwined, and the configured domestic-carrier list is a proxy for direct service. [Data quality](reports/data_quality.md) · [Fare model report](reports/fare_model.md)
 
-The API uses the rule with the highest mean Simulated revenue for the current evaluation. The index-to-median fallback targets 98% of the median public domestic rival fare for the same departure day and baggage class. It uses the model estimate as a reference when comparable rival listings are missing. Guardrails clip every advisory price to the configured bounds. Use `min_price_pkr` for an optional expense-based minimum per seat. Existing recommendations and decisions are local to the configured client.
+The API uses Q-learning only if it beats every comparator on held-out flights at all three Simulated sensitivity settings. Otherwise it serves the best deterministic rule from the current study, the Phase 5 rule if the study has expired, or the index-to-median fallback if neither comparison is current. The fallback targets 98% of the comparable public domestic rival median, using the model estimate when rival listings are missing. Guardrails clip every advisory price. Use `min_price_pkr` for an optional expense-based minimum per seat. Existing recommendations and decisions are local to the configured client.
 
 Demand and revenue are **simulated**. From each flight's latest eligible market scrape to departure, the simulator draws daily Poisson arrivals, increasing the rate as departure approaches and on weekends. A logistic purchase probability depends on urgency and the quote relative to the simulated rival median. The simulated rival prices are the model fare with seeded proportional Gaussian noise. Capacity defaults to 150 seats and can be overridden by airline or flight in `config/config.yaml`. No DCS loads have calibrated these assumptions. [V2 specification](PROJECT_SPEC.md)
 
-The four rules are compared using the same seeded Simulated scenarios. Each quotes once and holds the fare through departure. The report shows Simulated mean revenue, standard deviation, load factor, and the sensitivity check. After changing the model, data, or simulator inputs, rerun the evaluation to refresh the selected policy. The API uses the market-index rule while the evaluation is stale. [Simulated policy comparison](reports/sim_results.md)
+Phase 5 compares four fixed quotes through departure. Phase 6 also lets policies reprice each day, tunes a fixed price multiplier on separate flights, and tests all seven policies on later departures. The **Simulation** tab explains both the per-flight fixed-quote comparison and the held-out policy test. It shows Simulated bookings, load factor, mean revenue, revenue variation, and the effect of changing price sensitivity. **Model & Data** explains fare prediction errors on reserved public listings. [Phase 5 comparison](reports/sim_results.md) · [Phase 6 results](reports/rl_results.md)
 
 ```cmd
 .venv\Scripts\python.exe scripts\refresh_data.py
 .venv\Scripts\python.exe scripts\refresh_data.py --retrain
 .venv\Scripts\python.exe scripts\evaluate_simulator.py
+.venv\Scripts\python.exe scripts\train_rl.py
 ```
 
-The refresh scans both raw folders for Excel sheets and CSV files, logs skipped sources, and appends observations while preserving the existing archive. It uses the published snapshot/flight/class/tier key within each route. **Model & Data** shows whether the model matches the archive. Use **Reload data** there or in the sidebar to reread the processed fare table.
+The refresh scans both raw folders for Excel sheets and CSV files, logs skipped sources, and appends observations while preserving the existing archive. It uses the published snapshot/flight/class/tier key within each route. **Model & Data** shows whether the model matches the archive. Use **Reload data** there or in the sidebar to reread the processed fare table. After refreshing the data and fare model, rerun the two policy evaluations to update their results. On a fresh checkout, `scripts\start_all.bat` starts the working baseline and `scripts\train_rl.py` generates the held-out study locally.
 
 ## Earlier Airlinify demos
 

@@ -40,3 +40,13 @@ recommender:
 # Analyst workflow. Bulk review is limited to holds and small price changes.
 workflow:
   bulk_change_threshold_pct: 3.0
+
+# Tabular Q-learning and held-out comparison. These are experiment settings.
+rl:
+  training_episodes: 12000  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  tuning_episodes: 1000  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  heldout_episodes: 1000  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  learning_rate: 0.10  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  discount: 0.99  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  initial_exploration: 1.00  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  final_exploration: 0.05  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
