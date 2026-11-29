@@ -14,7 +14,7 @@ py -3.12 -m venv .venv
 scripts\start_all.bat
 ```
 
-The startup command creates missing data, model, and Simulated policy artifacts and starts both services. Select **ISB → KHI** and **December 5, 2026** for a sample day. Under **Market Fares**, select a PIA row to jump to its advisory detail. Selecting a recommendation highlights the same flight and baggage option when you return to Market Fares. Enter your analyst name once, then apply a recommendation, override its price within the guardrails, or decline with a reason. Undo appends a Pending entry. Confirmed bulk apply covers pending holds or changes within the configured threshold, initially 3%. Export recommendations and filter or export Decision history. [V2 API docs](http://127.0.0.1:8010/docs)
+The startup command creates missing data, model, and Simulated policy artifacts and starts both services. Select **ISB → KHI** and **December 5, 2026** for a sample day. The overview links directly to market fares, the review queue, decision history, and Simulated revenue. In **Market Fares**, select a shaded PIA row to open its recommendation. Use **Find in Market Fares** to return to the matching flight and baggage option. In the review queue, enter your analyst name once to apply, override, or decline fares. Undo appends a Pending entry. Confirmed bulk apply covers pending holds or changes within the configured threshold, initially 3%. Download recommendations from the queue and filter or export saved decisions from **Decision history**. [V2 API docs](http://127.0.0.1:8010/docs)
 
 The audit migration adds nullable `reason` and `supersedes_id` columns and an index in place. Prior decisions remain in the log. A subsequent decision for the same recommendation links to the previous record. The earlier React view remains available at port 8010 when its build is present.
 
@@ -38,7 +38,7 @@ The four rules are compared using the same seeded Simulated scenarios. Each quot
 .venv\Scripts\python.exe scripts\evaluate_simulator.py
 ```
 
-The refresh scans both raw folders for Excel sheets and CSV files, logs skipped sources, and appends observations while preserving the existing archive. It uses the published snapshot/flight/class/tier key within each route. The Dashboard **Reload data** button re-reads the processed table. It also shows whether the model's data fingerprint matches the archive.
+The refresh scans both raw folders for Excel sheets and CSV files, logs skipped sources, and appends observations while preserving the existing archive. It uses the published snapshot/flight/class/tier key within each route. **Model & Data** shows whether the model matches the archive. Use **Reload data** there or in the sidebar to reread the processed fare table.
 
 ## Earlier Airlinify demos
 

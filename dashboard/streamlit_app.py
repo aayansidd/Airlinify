@@ -15,7 +15,9 @@ from src.pricing.audit.log import REJECT_REASONS
 
 API = os.environ.get("AIRLINIFY_API_URL", "http://127.0.0.1:8010")
 TABS = ["Overview", "Market Fares", "Recommendations", "Simulation", "Model & Data"]
+REVIEW_VIEWS = ["Review queue", "Decision history"]
 STATUSES = {"pending": "Pending", "accepted": "Accepted", "edited": "Edited", "rejected": "Rejected"}
+STATUS_COLORS = {"Pending": "orange", "Accepted": "green", "Edited": "blue", "Rejected": "red"}
 POLICIES = {
     "keep_current": "Keep current", "match_lowest": "Match lowest",
     "market_index": "Index to median", "time_based": "Time-based",
@@ -81,21 +83,28 @@ def row_key(row: dict) -> tuple[str, str]:
     return row["flight_id"], row["fare_class"]
 
 
-def jump(tab: str, anchor: str) -> None:
-    """Activate a tab and scroll to its detail area on the next render."""
+def jump(tab: str, anchor: str | None = None, review_view: str | None = None) -> None:
+    """Open a workspace view and optionally scroll to the requested section."""
     st.session_state.pricing_tab = tab
     st.session_state.jump_anchor = anchor
+    if review_view:
+        st.session_state.review_view = review_view
 
 
 def scroll_to_anchor() -> None:
     """Scroll only to one of the workspace's known section containers."""
     anchor = st.session_state.pop("jump_anchor", None)
-    if anchor in {"recommendation_detail", "simulation_assumptions"}:
+    if anchor in {"recommendation_detail", "review_controls", "simulation_assumptions", "market_table"}:
         st.html(
             f"<script>setTimeout(() => document.querySelector('.st-key-{anchor}')?."
             "scrollIntoView({behavior:'smooth',block:'start'}), 150)</script>",
             unsafe_allow_javascript=True,
         )
+
+
+def request_data_reload() -> None:
+    """Request a processed-data reload on the next render."""
+    st.session_state.reload_data = True
 
 
 def render_table(rows: list[dict], labels: pd.DataFrame, name: str, client: str) -> None:
@@ -123,8 +132,8 @@ def render_table(rows: list[dict], labels: pd.DataFrame, name: str, client: str)
         row = rows[selected_indexes[0]]
         st.session_state.selected_flight = row_key(row)
         st.session_state.decision_mode = None
-        if name == "market" and row["airline"] == client:
-            jump("Recommendations", "recommendation_detail")
+        if row["airline"] == client:
+            jump("Recommendations", "recommendation_detail", "Review queue")
 
     st.dataframe(
         styler, key=key, hide_index=True, selection_mode="single-row", on_select=select,
@@ -146,7 +155,7 @@ def csv_bytes(frame: pd.DataFrame) -> bytes:
 def market_panel(rows: list[dict], client: str) -> None:
     """Filter and select public market fares."""
     st.subheader("Market fares", help="Latest priced public listing for each flight and baggage class. Client rows are shaded.")
-    with st.expander("Filter and review market fares", expanded=True):
+    with st.expander("Market fare filters and listings", expanded=True, key="market_table", on_change="rerun"):
         a, b, c = st.columns(3)
         carriers = sorted({row["airline"] for row in rows})
         tiers = sorted({row["fare_class"] for row in rows})
@@ -154,6 +163,7 @@ def market_panel(rows: list[dict], client: str) -> None:
         tier = b.selectbox("Baggage", ["All classes", *tiers], format_func=fare_label)
         band = c.selectbox("Departure time band", ["All times", "Night", "Morning", "Afternoon", "Evening"])
         client_only = st.toggle("Client flights only")
+        st.caption(f"Select a shaded {client} row to open its recommendation. Click a column heading to sort.")
         hour_bands = ("Night", "Morning", "Afternoon", "Evening")
         shown = [
             row for row in rows
@@ -170,10 +180,13 @@ def market_panel(rows: list[dict], client: str) -> None:
             "Departure PKT": row["departure_dt"][11:16], "Listed fare PKR": row["price_pkr"],
             "Observed PKT": row["scrape_ts"][:16].replace("T", " "),
         } for row in shown])
+        st.caption(f"{len(shown):,} of {len(rows):,} listed fare options")
         render_table(shown, frame, "market", client)
         selected = next((row for row in rows if row_key(row) == st.session_state.selected_flight), None)
         if selected and selected["airline"] != client:
             st.info(f"{selected['flight_code']} is a rival flight. Recommendations serve {client} flights.")
+        elif selected and selection not in {row_key(row) for row in shown}:
+            st.info(f"The selected fare for {selected['flight_code']} is outside the current filters.")
         elif selected:
             st.caption(f"Selected {selected['flight_code']} · {fare_label(selected['fare_class'])}.")
 
@@ -206,24 +219,29 @@ def decision_detail(row: dict, status: str, analyst: str) -> None:
         st.subheader(f"{row['flight_code']} · {fare_label(row['fare_class'])}", help="The selected client fare option and its review controls.")
         if st.session_state.get("jump_anchor") == "recommendation_detail":
             scroll_to_anchor()
-        st.write(f"**{status}** · {money(row['current_price'])} → **{money(row['recommended_price'])}** "
-                 f"({row['change_pct']:+.1f}%) · {FLAGS[row['flag']]}")
+        st.badge(status, color=STATUS_COLORS[status])
+        st.caption(f"Departs {row['departure_dt'][11:16]} PKT · {FLAGS[row['flag']]}")
+        st.markdown(f"{money(row['current_price'])} → **{money(row['recommended_price'])}** ({row['change_pct']:+.1f}%)")
         low, high = row["guardrails"]["floor"], row["guardrails"]["ceiling"]
-        st.caption(f"Guardrails {money(low)} to {money(high)}")
-        with st.expander("Recommendation rationale"):
-            for reason in row["explanation"]:
-                st.write(reason)
-        apply, override, decline, undo = st.columns(4)
-        if apply.button("Apply recommendation", type="primary", disabled=not analyst, key="apply_decision"):
-            save_decision(row, analyst, "accepted")
-        if override.button("Override price", disabled=not analyst):
-            st.session_state.decision_mode = "edited"
-        if decline.button("Decline", disabled=not analyst):
-            st.session_state.decision_mode = "rejected"
-        if undo.button("Undo decision", disabled=not analyst or status == "Pending"):
-            save_decision(row, analyst, "pending")
+        st.caption(f"Allowed price range · {money(low)} to {money(high)}")
+        if row["explanation"]:
+            st.write(row["explanation"][0])
+        if len(row["explanation"]) > 1:
+            with st.expander("More about this price"):
+                for reason in row["explanation"][1:]:
+                    st.write(reason)
         if not analyst:
-            st.caption("Enter your analyst name in the sidebar to record decisions.")
+            st.button("Enter analyst name to record a decision", type="tertiary", on_click=jump,
+                      args=("Recommendations", "review_controls", "Review queue"))
+        if st.button("Apply recommendation", type="primary", disabled=not analyst, key="apply_decision", width="stretch"):
+            save_decision(row, analyst, "accepted")
+        override, decline = st.columns(2)
+        if override.button("Override price", disabled=not analyst, width="stretch"):
+            st.session_state.decision_mode = "edited"
+        if decline.button("Decline", disabled=not analyst, width="stretch"):
+            st.session_state.decision_mode = "rejected"
+        if status != "Pending" and st.button("Undo decision", disabled=not analyst, type="tertiary"):
+            save_decision(row, analyst, "pending")
         mode = st.session_state.get("decision_mode")
         if mode == "edited":
             price = st.number_input("Final price (PKR)", min_value=1, value=row["recommended_price"], key=f"override_{row['recommendation_id']}")
@@ -239,78 +257,96 @@ def decision_detail(row: dict, status: str, analyst: str) -> None:
             note = st.text_area("Optional note", max_chars=500)
             if st.button("Confirm decline", disabled=not analyst or not reason):
                 save_decision(row, analyst, "rejected", reason=reason, note=note.strip() or None)
+        st.button("Find in Market Fares", type="tertiary", on_click=jump, args=("Market Fares", "market_table"))
 
 
 def decision_history(entries: list[dict]) -> None:
     """Show and export the append-only analyst log."""
     st.subheader("Decision history", help="Every recorded decision is kept. An undo or revision points to the record it supersedes.")
-    with st.expander("View decision history", key="decision_history_expander", on_change="rerun"):
-        status = st.selectbox("History status", ["All statuses", *STATUSES.values()])
-        values = [{
-            "Record": entry["id"], "When UTC": entry["decided_at"], "Analyst": entry["analyst"],
-            "Route": f"{entry['flight']['origin']}-{entry['flight']['destination']}",
-            "Flight": entry["flight"]["flight_code"], "Baggage": fare_label(entry["flight"]["fare_class"]),
-            "Status": STATUSES[entry["decision"]], "Recommended PKR": entry["advice"]["recommended_price"],
-            "Final PKR": entry["final_price"], "Reason": entry.get("reason"), "Note": entry.get("note"),
-            "Supersedes": entry.get("supersedes_id"),
-        } for entry in entries if status == "All statuses" or STATUSES[entry["decision"]] == status]
-        if not values:
-            st.info("No decisions match this view.")
-            return
-        frame = pd.DataFrame(values)
-        st.dataframe(frame, hide_index=True, height="auto")
-        st.download_button("Export decision history CSV", csv_bytes(frame), "airlinify-decisions.csv", "text/csv")
+    filters, export = st.columns([2, 3], vertical_alignment="bottom")
+    status = filters.selectbox("History status", ["All statuses", *STATUSES.values()])
+    values = [{
+        "When UTC": entry["decided_at"], "Analyst": entry["analyst"],
+        "Route": f"{entry['flight']['origin']}-{entry['flight']['destination']}",
+        "Flight": entry["flight"]["flight_code"], "Baggage": fare_label(entry["flight"]["fare_class"]),
+        "Status": STATUSES[entry["decision"]], "Recommended PKR": entry["advice"]["recommended_price"],
+        "Final PKR": entry["final_price"], "Reason": entry.get("reason"), "Note": entry.get("note"),
+        "Record": entry["id"], "Supersedes": entry.get("supersedes_id"),
+    } for entry in entries if status == "All statuses" or STATUSES[entry["decision"]] == status]
+    frame = pd.DataFrame(values)
+    export.download_button("Export decision history CSV", csv_bytes(frame), "airlinify-decisions.csv", "text/csv",
+                           disabled=not values, on_click="ignore")
+    if values:
+        st.caption(f"{len(values):,} of {len(entries):,} entries across all departure dates")
+        st.dataframe(frame, hide_index=True, height=min(440, 44 + 36 * len(values)))
+    else:
+        st.info("No decisions match this view.")
 
 
 def recommendations_panel(
-    advice: list[dict], market: list[dict], client: str, entries: list[dict], threshold: float, analyst: str
+    advice: list[dict], market: list[dict], client: str, entries: list[dict], threshold: float
 ) -> None:
     """Review pending and decided client fare options."""
     latest = {entry["recommendation_id"]: entry["decision"] for entry in reversed(entries)}
     statuses = {row["recommendation_id"]: STATUSES[latest.get(row["recommendation_id"], "pending")] for row in advice}
-    st.subheader("Advisory recommendations", help="Compare the current public client fare with the guardrailed advisory quote.")
-    st.metric("Review progress", f"{sum(status != 'Pending' for status in statuses.values())} of {len(advice)} reviewed",
-              help="Accepted, edited, and rejected options count as reviewed. Undo returns an option to pending.", border=True)
+    st.subheader("Advisory recommendations", help="Compare the current public client fare with the guardrailed advisory quote. Decisions are recorded locally.")
     if not advice:
         st.info("No client recommendations for this date.")
-        decision_history(entries)
         return
+    reviewed = sum(status != "Pending" for status in statuses.values())
+    with st.container(border=True, key="review_controls"):
+        progress, identity = st.columns([1, 2], vertical_alignment="center")
+        progress.metric("Review progress", f"{reviewed} of {len(advice)} reviewed",
+                        help="Accepted, edited, and rejected fare options count as reviewed. Undo returns an option to pending.")
+        identity.progress(reviewed / len(advice))
+
+        analyst = identity.text_input("Analyst name", max_chars=100, key="analyst_input", placeholder="Enter your name to record decisions",
+                                      persist_state="page",
+                                      help="Stored with each local decision. Browsing and exports are available without a name.").strip()
     frame = pd.DataFrame([{
-        "Flight": row["flight_code"], "Baggage": fare_label(row["fare_class"]),
+        "Flight": row["flight_code"], "Departure PKT": row["departure_dt"][11:16],
+        "Baggage": fare_label(row["fare_class"]), "Status": statuses[row["recommendation_id"]],
         "Current PKR": row["current_price"], "Recommended PKR": row["recommended_price"],
-        "Change %": row["change_pct"], "Action": row["action"], "Position": FLAGS[row["flag"]],
-        "Status": statuses[row["recommendation_id"]],
+        "Change %": row["change_pct"], "Position": FLAGS[row["flag"]], "Action": row["action"],
     } for row in advice])
     selected = st.session_state.selected_flight
     row = next((item for item in advice if row_key(item) == selected), None)
     rival = next((item for item in market if row_key(item) == selected and item["airline"] != client), None)
-    if row:
-        decision_detail(row, statuses[row["recommendation_id"]], analyst)
-    elif rival:
-        st.info(f"{rival['flight_code']} is a rival flight. Select a {client} fare to review a recommendation.")
-    else:
-        st.info("Select a recommendation row to review the price and guardrails.")
-    render_table(advice, frame, "advice", client)
-    st.download_button("Export recommendations CSV", csv_bytes(frame), "airlinify-recommendations.csv", "text/csv")
-    with st.expander("Review all in-guardrail recommendations", key="bulk_review_expander", on_change="rerun"):
-        eligible = [
-            row["recommendation_id"] for row in advice if statuses[row["recommendation_id"]] == "Pending"
-            and row["guardrails"]["floor"] <= row["recommended_price"] <= row["guardrails"]["ceiling"]
-            and (row["action"] == "hold" or
-                 100 * abs(row["recommended_price"] - row["current_price"]) <= threshold * row["current_price"])
-        ]
-        st.write(f"{len(eligible)} pending holds or changes within {threshold:g}% qualify.")
-        confirmed = st.checkbox(f"Confirm applying all {len(eligible)} eligible prices", disabled=not eligible,
-                                key=f"confirm_{hash(tuple(eligible))}")
-        if st.button("Apply eligible recommendations", disabled=not (eligible and analyst and confirmed)):
-            try:
-                applied = api("/decisions/bulk", body={"recommendation_ids": eligible, "analyst": analyst, "confirmed": True})
-            except ApiError as error:
-                st.error(str(error))
+    eligible = [
+        item["recommendation_id"] for item in advice if statuses[item["recommendation_id"]] == "Pending"
+        and item["guardrails"]["floor"] <= item["recommended_price"] <= item["guardrails"]["ceiling"]
+        and (item["action"] == "hold" or
+             100 * abs(item["recommended_price"] - item["current_price"]) <= threshold * item["current_price"])
+    ]
+    with st.container(key="review_workspace"):
+        queue, detail = st.columns([3, 2], gap="medium")
+        with queue:
+            st.caption("Select a row to see the suggested price, its rationale, and your review options.")
+            render_table(advice, frame, "advice", client)
+            st.download_button("Export recommendations CSV", csv_bytes(frame), "airlinify-recommendations.csv", "text/csv",
+                               on_click="ignore")
+            with st.expander(f"Bulk review · {len(eligible)} eligible", key="bulk_review_expander", on_change="rerun"):
+                st.write(f"Eligible options are pending, within guardrails, and hold their price or change it by at most {threshold:g}%.")
+                confirmed = st.checkbox(f"Confirm applying all {len(eligible)} eligible prices", disabled=not eligible,
+                                        key=f"confirm_{hash(tuple(eligible))}")
+                if st.button("Apply eligible recommendations", disabled=not (eligible and analyst and confirmed)):
+                    try:
+                        applied = api("/decisions/bulk", body={"recommendation_ids": eligible, "analyst": analyst, "confirmed": True})
+                    except ApiError as error:
+                        st.error(str(error))
+                    else:
+                        st.session_state.feedback = f"Applied {len(applied)} recommendations."
+                        st.rerun()
+        with detail:
+            if row:
+                decision_detail(row, statuses[row["recommendation_id"]], analyst)
             else:
-                st.session_state.feedback = f"Applied {len(applied)} recommendations."
-                st.rerun()
-    decision_history(entries)
+                with st.container(border=True):
+                    st.subheader("Fare details", help="Price change, guardrails and review actions for the selected option.")
+                    if rival:
+                        st.info(f"{rival['flight_code']} is a rival flight. Select a {client} fare to review a recommendation.")
+                    else:
+                        st.write("Select a fare in the review queue to get started.")
 
 
 def select_client_option(rows: list[dict], label: str, key: str) -> dict | None:
@@ -329,7 +365,8 @@ def select_client_option(rows: list[dict], label: str, key: str) -> dict | None:
 
     option = st.selectbox(
         label, keys, index=keys.index(current),
-        format_func=lambda value: f"{choices[value]['flight_code']} · {fare_label(value[1])}", key=selected_widget,
+        format_func=lambda value: f"{choices[value]['flight_code']} · {choices[value]['departure_dt'][11:16]} · {fare_label(value[1])}",
+        key=selected_widget,
         on_change=update,
     )
     return choices[option]
@@ -348,13 +385,24 @@ def overview_panel(market: list[dict], client: str, route: dict, day: str, revis
         ("Client flights", info["client_flights"], "Distinct client flight IDs with a priced listing."),
         ("Flights flagged", info["flagged_flights"], "Distinct client flights with a fare outside the configured rival-median price-index thresholds."),
     )
-    for column, (label, value, help_text) in zip(st.columns(5), metrics, strict=True):
-        column.metric(label, value, help=help_text, border=True)
-    st.subheader("Observed price history", help="Shows the selected client fare against the range of comparable public rivals. These are listed fares.")
-    row = select_client_option([item for item in market if item["airline"] == client], "Client flight and baggage", "chart_option")
-    if not row:
-        st.info("No priced client flights are available for this date.")
-        return
+    with st.container(key="market_metrics"):
+        for column, (label, value, help_text) in zip(st.columns(5), metrics, strict=True):
+            column.metric(label, value, help=help_text, border=True)
+
+    with st.container(border=True, key="price_chart"):
+        header, picker = st.columns([3, 2], vertical_alignment="center")
+        header.subheader("Observed price history", help="Shows the selected client fare against the range of comparable public rivals. These are listed fares.")
+        header.caption(f"{client} fare and the range of comparable public rival fares")
+        with picker:
+            row = select_client_option([item for item in market if item["airline"] == client], "Client flight and baggage", "chart_option")
+        if row:
+            price_history(row, route, day, revision)
+        else:
+            st.info("No priced client flights are available for this date.")
+
+
+def price_history(row: dict, route: dict, day: str, revision: str) -> None:
+    """Plot source observations for the selected client fare option."""
     history = read_cached("/price-history", {**route, "date": day, "flight_id": row["flight_id"], "fare_class": row["fare_class"]}, revision)
     frame = pd.DataFrame(history["points"])
     axis = history["axis"]
@@ -363,55 +411,72 @@ def overview_panel(market: list[dict], client: str, route: dict, day: str, revis
     if axis == "scrape_date":
         x["axis"] = {"format": "%b %d", "tickCount": "day"}
     st.vega_lite_chart(frame, {
-        "height": 270, "layer": [
-            {"mark": {"type": "area", "opacity": 0.25, "color": "#7fa0bf"}, "encoding": {
+        "height": 270, "background": "transparent", "layer": [
+            {"mark": {"type": "area", "opacity": 0.24, "color": "#76a9df"}, "encoding": {
                 "x": x, "y": {"field": "rival_low", "type": "quantitative", "title": "Listed fare PKR", "scale": {"zero": False}},
                 "y2": {"field": "rival_high"},
             }},
-            {"mark": {"type": "line", "point": True, "color": "#79e5b8"}, "encoding": {
+            {"mark": {"type": "line", "point": True, "color": "#79e5b8", "strokeWidth": 2.5}, "encoding": {
                 "x": x, "y": {"field": "client_price", "type": "quantitative", "title": "Listed fare PKR", "scale": {"zero": False}},
-                "tooltip": [{"field": field} for field in (axis, "client_price", "rival_low", "rival_high")],
+                "tooltip": [x, *[{"field": field, "title": label, "type": "quantitative", "format": ",.0f"}
+                                 for field, label in (("client_price", "Client fare PKR"), ("rival_low", "Rival low PKR"),
+                                                      ("rival_high", "Rival high PKR"))]],
             }},
         ],
     })
-    st.caption("Client fare in green. Shading shows the public rival range.")
+    st.caption("Green line = client fare · Blue band = public rival range")
 
 
 def simulation_panel(advice: list[dict], metadata: dict) -> None:
     """Show hypothetical current-versus-advisory outcomes and rule rankings."""
-    st.subheader("Simulated revenue comparison", help="Mean hypothetical bookings times the quoted price. The simulator holds each price to departure and caps bookings at simulated capacity.")
-    row = select_client_option(advice, "Simulated flight and baggage", "sim_option")
-    if row:
-        result = row["expected_revenue"]
-        if result.get("is_simulated") is True and result["current"] is not None and result["recommended"] is not None:
+    with st.container(border=True, key="sim_comparison"):
+        st.subheader("Simulated revenue comparison", help="Mean hypothetical bookings times the quoted price. The simulator holds each price to departure and caps bookings at simulated capacity.")
+        row = select_client_option(advice, "Flight and baggage for simulation", "sim_option")
+        result = row["expected_revenue"] if row else {}
+        if result and result.get("is_simulated") is True and result["current"] is not None and result["recommended"] is not None:
             a, b, c = st.columns(3)
-            a.metric("Simulated current revenue", money(result["current"]), help="Mean of seeded simulated episodes at the current listed price.", border=True)
-            b.metric("Simulated recommended revenue", money(result["recommended"]), help="Mean of the same simulated episodes at the advisory price.", border=True)
-            c.metric("Simulated revenue change", money(result["recommended"] - result["current"]), help="Simulated recommended revenue minus simulated current revenue.", border=True)
-    else:
-        st.info("No client recommendation is available for a simulated comparison.")
+            a.metric("Simulated current revenue", money(result["current"]), help="Mean of seeded simulated episodes at the current listed price.")
+            b.metric("Simulated recommended revenue", money(result["recommended"]), help="Mean of the same simulated episodes at the advisory price.")
+            c.metric("Simulated revenue change", money(result["recommended"] - result["current"]), help="Simulated recommended revenue minus simulated current revenue.")
+        else:
+            st.info("No Simulated revenue comparison is available for this selection.")
     st.subheader("Simulated policy evaluation", help="The rule with the highest mean Simulated revenue is served while data, model and settings match.")
     evaluation = metadata.get("simulator", {}).get("evaluation")
     if not evaluation:
         st.warning("Simulated policy ranking needs evaluation. Run scripts/evaluate_simulator.py.")
         return
     variants = evaluation["variants"]
-    st.caption(f"{evaluation['scenarios']:,} Simulated episodes · {evaluation['flight_count']} observed flight scenarios")
+    st.caption(f"{evaluation['scenarios']:,} Simulated episodes across {evaluation['flight_count']} observed flights")
     frame = pd.DataFrame([{
         "Policy": POLICIES[row["policy"]], "Mean Simulated revenue PKR": row["mean_revenue"],
         "Simulated revenue SD PKR": row["std_revenue"], "Mean Simulated load %": 100 * row["mean_load_factor"],
     } for row in variants[0]["policies"]])
-    st.dataframe(frame, hide_index=True)
-    with st.expander("Simulated sensitivity results"):
+    st.dataframe(frame.sort_values("Mean Simulated revenue PKR", ascending=False), hide_index=True, column_config={
+        "Mean Simulated revenue PKR": st.column_config.NumberColumn(format="accounting"),
+        "Simulated revenue SD PKR": st.column_config.NumberColumn(format="accounting"),
+        "Mean Simulated load %": st.column_config.NumberColumn(format="%.1f%%"),
+    })
+    changes_winner = any(variant["winner"] != evaluation["winner"] for variant in variants)
+    summary = "the winning policy changes" if changes_winner else "the same policy wins"
+    with st.expander(f"Simulated sensitivity · {summary}"):
         for variant in variants:
-            st.write(f"**Simulated {variant['label']}** · {POLICIES[variant['winner']]}")
+            st.write(f"**{variant['label']}** · {POLICIES[variant['winner']]}")
 
 
 def model_panel(info: dict, metadata: dict) -> None:
     """Explain model freshness, holdout accuracy and simulated assumptions."""
     st.subheader("Fare model and data", help="Shows the archive fingerprint and the approved training model. A different fingerprint means the model is stale.")
-    st.write(f"**Model version** {info['model_version'] or 'Unavailable'}")
-    st.write(f"**Served rule** {POLICIES.get(metadata.get('current_policy', '').removeprefix('baseline:'), 'Unavailable')}")
+    with st.container(border=True):
+        a, b, c = st.columns(3)
+        a.metric("Model freshness", "Needs retraining" if info["model_stale"] else "Current" if info["model_version"] else "Unavailable",
+                 help="Current means the model was trained on the processed archive's data fingerprint.")
+        b.metric("Served rule", POLICIES.get(metadata.get("current_policy", "").removeprefix("baseline:"), "Unavailable"),
+                 help="Rule currently used for advisory prices. The market-index fallback applies when the Simulated evaluation is stale.")
+        c.metric("Scrape coverage", f"{info['scrape_days']} days", help="Distinct dates on which public fares were observed.")
+        st.caption(f"Model version · {info['model_version'] or 'Unavailable'}")
+        st.button("Reload data", key="model_reload", on_click=request_data_reload,
+                  help="Rereads processed fares. Use the refresh script to ingest raw files or retrain.")
+        st.caption(f"{info['rows']:,} processed observations · Refreshed {info['last_refreshed'][:16].replace('T', ' ')} UTC")
     st.caption("Observed fares are public listings. Lead time, calendar date, and scrape coverage remain intertwined.")
     with st.expander("Fare-model holdout metrics"):
         metrics = metadata.get("metrics", [])
@@ -428,15 +493,32 @@ def model_panel(info: dict, metadata: dict) -> None:
             st.write(f"**Simulated {key.replace('_', ' ')}** · {display}")
 
 
+def workspace_shortcuts() -> None:
+    """Expose the work analysts can do from the overview."""
+    links = (
+        ("Compare fares", "Public market fares and baggage filters", "Market Fares", None),
+        ("Review fares", "Apply, override, or decline a fare", "Recommendations", "Review queue"),
+        ("Decision history", "Filter and export your audit log", "Recommendations", "Decision history"),
+        ("Simulated revenue", "Compare current and advisory prices", "Simulation", None),
+    )
+    with st.container(key="workspace_shortcuts"):
+        for column, (label, summary, tab, view) in zip(st.columns(4), links, strict=True):
+            with column.container(border=True):
+                st.button(label, on_click=jump, args=(tab, None, view), width="stretch",
+                          type="primary" if view == "Review queue" else "secondary")
+                st.caption(summary)
+
+
 def main() -> None:
     """Render the selected tab and share one flight selection across views."""
-    st.set_page_config(page_title="Airlinify · Revenue pricing", layout="wide")
+    st.set_page_config(page_title="Airlinify · Revenue pricing", layout="wide", initial_sidebar_state="collapsed")
+    st.html(Path(__file__).with_name("workspace.css"))
     if "selected_flight" not in st.session_state:
         st.session_state.selected_flight = None
-    st.sidebar.title("Pricing desk")
-    analyst = st.sidebar.text_input("Analyst name", max_chars=100, help="Stored with your local decision entries.").strip()
-    st.sidebar.subheader("Data status", help="Processed snapshot counts and model freshness for the current archive.")
-    reload = st.sidebar.button("Reload data", help="Re-read the processed fare table and refresh the views.")
+    st.sidebar.title("Data status", help="Processed snapshot counts and model freshness for the current archive.")
+    st.sidebar.button("Reload data", key="sidebar_reload", on_click=request_data_reload,
+                      help="Re-read the processed fare table and refresh the views.")
+    reload = st.session_state.pop("reload_data", False)
     try:
         info = api("/data-info", {"reload": "true"} if reload else None)
         if reload:
@@ -444,48 +526,53 @@ def main() -> None:
             advice_for_day.clear()
         revision = f"{info['data_hash']}:{info['model_version']}"
         catalog = read_cached("/routes", {}, revision)
-        metadata = api("/model-info") if info["model_version"] else {}
     except ApiError as error:
         st.error(str(error))
         st.stop()
+    if reload:
+        st.toast("Processed fares reloaded.")
     st.sidebar.caption(f"Data last refreshed · {info['last_refreshed'][:16].replace('T', ' ')} UTC")
     st.sidebar.metric("Scrape days", info["scrape_days"], help="Number of distinct dates with observed scrape timestamps.")
     st.sidebar.metric("Rows", f"{info['rows']:,}", help="Processed observations, including missing listed prices.")
     if info["model_stale"]:
         st.sidebar.warning("The fare model is out of date.")
-    st.sidebar.caption("To ingest raw files and retrain, run")
-    st.sidebar.code(r".venv\Scripts\python.exe scripts\refresh_data.py --retrain", language=None)
+    with st.sidebar.expander("Ingest files or retrain"):
+        st.caption("Reload data rereads the processed fare table. To ingest raw files and retrain, run this command.")
+        st.code(r".venv\Scripts\python.exe scripts\refresh_data.py --retrain", language=None)
 
-    title, badge = st.columns([4, 1])
-    title.title("Airlinify · Pricing workspace", help="Advisory fare review and public market comparison for one client airline.")
-    badge.button("Demand is simulated", on_click=jump, args=("Model & Data", "simulation_assumptions"),
-                 help="Open the list of hypothetical demand assumptions.")
-    with st.expander("How to use this dashboard"):
-        st.markdown(
-            "1. Choose a route and departure date.\n"
-            "2. Filter Market Fares and select a client row to open its recommendation.\n"
-            "3. Enter your analyst name, then apply, override, or decline the price.\n"
-            "4. Use the decision log to review revisions or export them.\n"
-            "5. Inspect Simulated outcomes and data freshness in their tabs."
-        )
+    client = catalog["client_airline"]
+    with st.container(key="workspace_header"):
+        title, badge = st.columns([3, 1], vertical_alignment="center")
+        title.caption("AIRLINIFY")
+        title.title(f"{client} pricing workspace", help="Advisory fare review and public market comparison for the client airline.")
+        badge.button("Demand is simulated", on_click=jump, args=("Model & Data", "simulation_assumptions"),
+                     help="Open the list of hypothetical demand assumptions.", width="stretch")
     routes = {f"{row['origin']} → {row['destination']}": row for row in catalog["routes"]}
     if not routes:
         st.info("No routes have listed fares.")
         st.stop()
-    a, b, c = st.columns([1, 1, 1])
-
     def reset_selection():
         st.session_state.selected_flight = None
         st.session_state.decision_mode = None
 
-    label = a.selectbox("Route", list(routes), on_change=reset_selection)
-    config = routes[label]
-    earliest, latest = date.fromisoformat(config["start_date"]), date.fromisoformat(config["end_date"])
-    demo_day = date(2026, 12, 5)
-    selected_day = b.date_input("Departure date", value=demo_day if earliest <= demo_day <= latest else latest,
-                                min_value=earliest, max_value=latest, key=f"day_{label}", on_change=reset_selection)
-    client = catalog["client_airline"]
-    c.caption(f"Client airline **{client}** · Last observed {config['last_scrape_time'][:16].replace('T', ' ')} PKT")
+    with st.container(border=True, key="workspace_scope"):
+        a, b, c = st.columns([1, 1, 1], vertical_alignment="center")
+        label = a.selectbox("Route", list(routes), on_change=reset_selection)
+        config = routes[label]
+        earliest, latest = date.fromisoformat(config["start_date"]), date.fromisoformat(config["end_date"])
+        demo_day = date(2026, 12, 5)
+        selected_day = b.date_input("Departure date", value=demo_day if earliest <= demo_day <= latest else latest,
+                                    min_value=earliest, max_value=latest, key=f"day_{label}", on_change=reset_selection)
+        c.caption(f"Last observed · {config['last_scrape_time'][:16].replace('T', ' ')} PKT")
+        c.button("Data and model status", on_click=jump, args=("Model & Data",), type="tertiary")
+    with st.expander("How to use this dashboard"):
+        st.markdown(
+            "1. Choose a route and departure date.\n"
+            f"2. Select a shaded {client} row in **Market Fares** or choose a fare in the **Review queue**.\n"
+            "3. Enter your analyst name to apply, override, or decline a price.\n"
+            "4. Open **Decision history** to see revisions or export decisions.\n"
+            "5. Compare **Simulated** outcomes or check data freshness in **Model & Data**."
+        )
     if message := st.session_state.pop("feedback", None):
         st.success(message)
     route = {key: config[key] for key in ("origin", "destination")}
@@ -500,8 +587,18 @@ def main() -> None:
         with tab:
             try:
                 if name == "Model & Data":
+                    metadata = api("/model-info") if info["model_version"] else {}
                     model_panel(info, metadata)
                     continue
+                if name == "Overview":
+                    workspace_shortcuts()
+                elif name == "Recommendations":
+                    review_view = st.segmented_control("Recommendation tools", REVIEW_VIEWS, default="Review queue",
+                                                       key="review_view", selection_mode="single", required=True,
+                                                       label_visibility="collapsed", persist_state="page")
+                    if review_view == "Decision history":
+                        decision_history(api("/decisions"))
+                        continue
                 with st.spinner("Loading market fares…"):
                     market = read_cached("/market-prices", {**route, "date": day}, revision)
                 if name == "Overview":
@@ -516,16 +613,12 @@ def main() -> None:
                         st.warning("\n\n".join(errors))
                     if name == "Recommendations":
                         entries = api("/decisions")
-                        recommendations_panel(advice, market, client, entries, catalog["bulk_change_threshold_pct"], analyst)
+                        recommendations_panel(advice, market, client, entries, catalog["bulk_change_threshold_pct"])
                     else:
+                        metadata = api("/model-info") if info["model_version"] else {}
                         simulation_panel(advice, metadata)
             except ApiError as error:
                 st.warning(str(error))
-                if name == "Recommendations":
-                    try:
-                        decision_history(api("/decisions"))
-                    except ApiError as history_error:
-                        st.error(str(history_error))
     scroll_to_anchor()
 
 
