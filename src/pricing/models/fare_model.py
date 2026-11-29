@@ -1,5 +1,6 @@
 """Train a log-fare model with out-of-flight, forward-date evaluation."""
 
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,9 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
 from src.pricing.data.clean import LONG_PATH, data_summary, read_fares
+from src.pricing.config import load_config
+from src.pricing.audit.log import AUDIT_PATH
+from src.pricing.models.load_features import MATCHED_LOAD, REAL_FEATURE, attach_real_loads, load_feature_gate
 
 MODEL_PATH = Path("models/v2/fare_model.joblib")
 REPORT_PATH = Path("reports/fare_model.md")
@@ -62,7 +66,7 @@ def forward_split(fares: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict
     }
 
 
-def model_features(fares: pd.DataFrame) -> pd.DataFrame:
+def model_features(fares: pd.DataFrame, use_load: bool = False) -> pd.DataFrame:
     """Derive the model's feature columns from route fare observations."""
     departure = pd.to_datetime(fares["departure_dt"])
     frame = fares[BASE_GROUP + ["days_to_departure"]].copy()
@@ -72,7 +76,9 @@ def model_features(fares: pd.DataFrame) -> pd.DataFrame:
         labels=["night", "morning", "afternoon", "evening"], right=False,
     ).astype(str)
     frame["is_weekend"] = frame["departure_weekday"].ge(5).astype(int)
-    return frame[FEATURES]
+    if use_load:
+        frame[REAL_FEATURE] = pd.to_numeric(fares[REAL_FEATURE], errors="coerce") if REAL_FEATURE in fares else np.nan
+    return frame[FEATURES + ([REAL_FEATURE] if use_load else [])]
 
 
 def _lookup_medians(train: pd.DataFrame, test: pd.DataFrame, columns: list[str]) -> pd.Series:
@@ -92,10 +98,10 @@ def baseline_predictions(train: pd.DataFrame, test: pd.DataFrame) -> dict[str, p
     return {"Airline × baggage median": ordinary, "Airline × baggage × lead-time median": bucketed}
 
 
-def _fit(train: pd.DataFrame) -> TransformedTargetRegressor:
+def _fit(train: pd.DataFrame, use_load: bool = False) -> TransformedTargetRegressor:
     encoder = ColumnTransformer([
         ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CATEGORICAL),
-        ("numerical", "passthrough", NUMERIC),
+        ("numerical", "passthrough", NUMERIC + ([REAL_FEATURE] if use_load else [])),
     ]).set_output(transform="pandas")
     model = LGBMRegressor(
         n_estimators=200, learning_rate=0.05, num_leaves=15, min_child_samples=40,
@@ -103,7 +109,7 @@ def _fit(train: pd.DataFrame) -> TransformedTargetRegressor:
     )
     pipeline = Pipeline([("features", encoder), ("lightgbm", model)])
     output = TransformedTargetRegressor(regressor=pipeline, func=np.log, inverse_func=np.exp)
-    return output.fit(model_features(train), train[TARGET])
+    return output.fit(model_features(train, use_load), train[TARGET])
 
 
 def _metrics(actual: pd.Series, predicted: pd.Series) -> dict:
@@ -138,6 +144,10 @@ def _report(metadata: dict) -> str:
         f"Separate departure and scrape windows leave {split['unused_rows']:,} observations outside both partitions.",
         "",
         f"Lowest overall holdout MAE was **{winner['model']}** at PKR {winner['mae_pkr']:,.2f}.",
+        f"Real seat-factor feature: **{metadata['load_feature']['reason']}**. "
+        f"{metadata['load_feature']['snapshots']} distinct real training snapshots were available against a minimum of {metadata['load_feature']['minimum']}. "
+        "Only DCS and manual readings known by each fare scrape are eligible. A count needs reported or configured capacity. "
+        "Simulated readings and scraper hints are excluded.",
         "",
         "| Airline | Model | Fares | MAE (PKR) | RMSE (PKR) | MAPE | R² |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
@@ -151,19 +161,20 @@ def _report(metadata: dict) -> str:
     lines += [
         "", "A single scrape day would confound lead time with departure date completely. "
         "The available scrape dates give a limited, observational lead-time signal. "
-        "Airline and baggage allowance are intertwined. The model cannot see demand, remaining seats, "
-        "or connecting itineraries. Domestic airline names are used as a proxy for direct service.",
+        "Airline and baggage allowance are intertwined. The model estimates listed fares. "
+        "Domestic airline names are used as a proxy for direct service.",
         "", "[Feature importance on the holdout](fare_importance.png)", "",
     ]
     return "\n".join(lines)
 
 
-def _importance(estimator, test: pd.DataFrame) -> Figure:
+def _importance(estimator, test: pd.DataFrame, use_load: bool = False) -> Figure:
+    features = model_features(test, use_load)
     scores = permutation_importance(
-        estimator, model_features(test), test[TARGET], scoring="neg_mean_absolute_error",
+        estimator, features, test[TARGET], scoring="neg_mean_absolute_error",
         n_repeats=8, random_state=RANDOM_SEED,
     )
-    importance = pd.Series(scores.importances_mean, index=FEATURES).sort_values()
+    importance = pd.Series(scores.importances_mean, index=features.columns).sort_values()
     figure = Figure(figsize=(7.4, 4), layout="constrained")
     axis = figure.subplots()
     axis.barh(importance.index.str.replace("_", " "), importance, color="#236a8b")
@@ -174,27 +185,36 @@ def _importance(estimator, test: pd.DataFrame) -> Figure:
 
 def train_fare_model(data_path: Path = LONG_PATH) -> dict:
     """Train both baselines and LightGBM and persist the model and holdout report."""
+    config = load_config()
     fares = read_fares(data_path)
     provenance = data_summary(fares, data_path)
+    fares = attach_real_loads(fares, config, AUDIT_PATH)
     fares = fares.loc[fares["is_domestic_direct"] & fares[TARGET].gt(0) & fares["fare_class"].ne("unknown")]
     train, test, split = forward_split(fares)
+    use_load, real_snapshots, reason = load_feature_gate(train, config)
+    print(f"Fare model load feature: {reason}. Real training snapshots: {real_snapshots}.")
     predictions = baseline_predictions(train, test)
-    estimator = _fit(train)
-    predictions["LightGBM"] = pd.Series(estimator.predict(model_features(test)), index=test.index)
+    estimator = _fit(train, use_load)
+    predictions["LightGBM"] = pd.Series(estimator.predict(model_features(test, use_load)), index=test.index)
     if split["scrape_cutoff"]:
         print("Multiple scrape days: the time signal is no longer single-day. Evaluation holds out later scrapes and departures.")
     else:
         print("Single eligible scrape day: days_to_departure is confounded with departure date.")
+    model_version = f"fare-v2-{provenance['data_hash'][:12]}-{provenance['scrape_days']}d"
+    if use_load:
+        joined = fares[[MATCHED_LOAD, REAL_FEATURE]].to_csv(index=False).encode()
+        model_version += f"-load-{hashlib.sha256(joined).hexdigest()[:8]}"
     metadata = {
-        "model_version": f"fare-v2-{provenance['data_hash'][:12]}-{provenance['scrape_days']}d",
+        "model_version": model_version,
         "data_hash": provenance["data_hash"],
         "scrape_days": provenance["scrape_days"],
         "split": split,
         "metrics": _score(test, predictions),
-        "features": FEATURES,
+        "features": FEATURES + ([REAL_FEATURE] if use_load else []),
+        "load_feature": {"enabled": use_load, "reason": reason, "snapshots": real_snapshots, "minimum": config.min_real_load_snapshots},
         "train_airlines": sorted(train["airline"].unique().tolist()),
     }
-    figure = _importance(estimator, test)
+    figure = _importance(estimator, test, use_load)
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=MODEL_PATH.parent) as stage:
@@ -211,7 +231,8 @@ def train_fare_model(data_path: Path = LONG_PATH) -> dict:
 def predict_expected_fare(features: dict, model: dict | None = None) -> float:
     """Predict a positive PKR fare from airline, baggage, departure, and lead time."""
     model = joblib.load(MODEL_PATH) if model is None else model
-    prediction = float(model["estimator"].predict(model_features(pd.DataFrame([features])))[0])
+    use_load = REAL_FEATURE in model["metadata"].get("features", [])
+    prediction = float(model["estimator"].predict(model_features(pd.DataFrame([features]), use_load))[0])
     if not np.isfinite(prediction) or prediction <= 0:
         raise ValueError("Fare model did not produce a positive fare")
     return prediction

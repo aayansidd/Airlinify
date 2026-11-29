@@ -50,3 +50,31 @@ rl:
   discount: 0.99  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   initial_exploration: 1.00  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
   final_exploration: 0.05  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+
+# Fare estimates can use real load only if manually enabled and the sample gate passes.
+use_load_in_fare_model: false
+min_real_load_snapshots: 200
+
+# Phase 6.5 demand profile and guardrailed booking-pace rule. Phase 6 settings are preserved above.
+seat_factor:
+  purchase_intercept: -0.60  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  price_sensitivity: 4.0  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  booking_curve:
+    0: 0.90  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+    3: 0.78  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+    7: 0.64  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+    14: 0.45  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+    21: 0.26  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+    30: 0.12  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+    40: 0.00  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  pace_threshold: 0.08  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  close_days: 7  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  late_days: 3  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  high_factor: 0.85  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  low_factor: 0.40  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  min_step: 0.04  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  max_step: 0.12  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  step_per_gap: 0.35  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  late_small_cut: 0.02  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  close_raise_to_ceiling: 0.35  # ASSUMPTION: no data behind this; calibrate with DCS loads if available
+  close_low_cut: 0.12  # ASSUMPTION: no data behind this; calibrate with DCS loads if available

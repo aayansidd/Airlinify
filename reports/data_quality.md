@@ -5,6 +5,8 @@
 - 1,232 post-departure observations excluded.
 - 26,922 repeated incoming observation rows skipped.
 - 0 observation keys with disagreeing listed prices. The first retained row takes precedence.
+- 0 distinct real load observations.
+- 0 rows with weak scraper inventory hints.
 - 427 fares flagged by the per-airline 1.5× IQR rule. All remain in the fare table.
 - Departure coverage 2026-11-21 to 2026-12-27.
 - Scrape coverage 2026-11-21 10:15:06 to 2026-11-27 20:54:31 (19 timestamps across 7 days).

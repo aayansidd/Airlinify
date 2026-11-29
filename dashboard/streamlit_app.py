@@ -20,6 +20,10 @@ REVIEW_VIEWS = ["Review queue", "Decision history"]
 STATUSES = {"pending": "Pending", "accepted": "Accepted", "edited": "Edited", "rejected": "Rejected"}
 STATUS_COLORS = {"Pending": "orange", "Accepted": "green", "Edited": "blue", "Rejected": "red"}
 FLAGS = {"over": "Over market", "under": "Under market", "in_line": "In line", "unbenchmarked": "No rival benchmark"}
+LOAD_LABELS = {"dcs": "DCS", "manual": "Manual", "scraper": "Scraper hint", "simulated": "Simulated"}
+PACE_LABELS = {"ahead": "Ahead", "on_pace": "On pace", "behind": "Behind"}
+LOAD_HELP = "Seat factor, also called load factor, is seats sold divided by capacity. DCS and Manual readings override Simulated estimates."
+PACE_HELP = "Pace compares the current seat factor with the assumed booking curve at this time. Ahead and Behind mean the gap exceeds the configured threshold."
 ASSUMPTION_GUIDE = {
     "capacity": ("Default seats", "Seats available at the start of a Simulated booking window."),
     "capacity_by_airline": ("Seats by airline", "Replaces the default capacity for a carrier."),
@@ -32,7 +36,7 @@ ASSUMPTION_GUIDE = {
     "competitor_behavior": ("Rival price assumption", "Each Simulated rival fare starts from the fare model's estimate and adds random noise."),
     "competitor_noise_std": ("Rival price noise", "Typical size of the random price movement as a share of the estimated fare."),
     "seed": ("Random seed", "Repeating the experiment with this seed reproduces the same Simulated draws."),
-    "purchase_intercept": ("Starting purchase log-odds", "A value of zero means a 50% chance of purchase at the rival median before urgency."),
+    "purchase_intercept": ("Starting purchase log-odds", "The Phase 6.5 value of −0.60 gives about a 35% chance of purchase at the rival median before urgency."),
     "evaluation_scenarios": ("Phase 5 episodes", "Number of Simulated flights for each fixed-quote rule."),
     "comparison_scenarios": ("Per-flight runs", "Number of matched Simulated booking paths for the current and advisory fares."),
     "sensitivity_change": ("Sensitivity test change", "The study decreases and increases price sensitivity by this percentage."),
@@ -144,6 +148,16 @@ def render_table(rows: list[dict], labels: pd.DataFrame, name: str, client: str)
         lambda row: ["background-color: #214237"] * len(row) if rows[row.name]["airline"] == client else [""] * len(row),
         axis=1,
     )
+    columns = {}
+    if name == "advice":
+        backgrounds = {"DCS": "#15506a", "Manual": "#343c72", "Simulated": "#5c4325", "Ahead": "#1d5846", "On pace": "#34465a", "Behind": "#684333"}
+        styler = styler.map(lambda value: f"background-color: {backgrounds.get(value, '#34465a')}; color: #f4f7fa", subset=["Load source", "Pace"])
+        columns = {
+            "Seat factor": st.column_config.NumberColumn(format="percent", help=LOAD_HELP),
+            "Load source": st.column_config.TextColumn(help="DCS is imported actual load. Manual comes from the analyst. Simulated is an estimate."),
+            "Expected seat factor": st.column_config.NumberColumn(format="percent", help="Assumed share of seats normally booked at this lead time."),
+            "Pace": st.column_config.TextColumn(help=PACE_HELP),
+        }
 
     def select() -> None:
         selected_indexes = st.session_state[key]["selection"]["rows"]
@@ -158,6 +172,7 @@ def render_table(rows: list[dict], labels: pd.DataFrame, name: str, client: str)
     st.dataframe(
         styler, key=key, hide_index=True, selection_mode="single-row", on_select=select,
         selection_default={"selection": {"rows": selected_rows}},
+        column_config=columns,
         height=min(395, 44 + 36 * len(rows)),
     )
 
@@ -233,7 +248,64 @@ def save_decision(row: dict, analyst: str, decision: str, **fields) -> None:
     st.rerun()
 
 
-def decision_detail(row: dict, status: str, analyst: str) -> None:
+def booking_curve(row: dict, route: dict, revision: str) -> None:
+    """Plot dated seat-factor readings against the assumed booking curve."""
+    try:
+        series = read_cached("/load", {**route, "flight_id": row["flight_id"]}, revision)
+    except ApiError as error:
+        st.warning(str(error))
+        return
+    points = [{"Days out": int(days), "Seat factor": value, "Source": "Expected (assumption)", "Observed PKT": None}
+              for days, value in series["expected_curve"].items()]
+    points.extend({"Days out": item["days_to_departure"], "Seat factor": item["value"], "Source": LOAD_LABELS[item["source"]],
+                   "Observed PKT": item["as_of_ts"][:16].replace("T", " ")} for item in series["history"] if item["value"] is not None)
+    st.vega_lite_chart(pd.DataFrame(points), {
+        "height": 180, "background": "transparent", "encoding": {
+            "x": {"field": "Days out", "type": "quantitative", "scale": {"reverse": True}},
+            "y": {"field": "Seat factor", "type": "quantitative", "axis": {"format": ".0%"}, "scale": {"domain": [0, 1]}},
+            "color": {"field": "Source", "type": "nominal", "scale": {"domain": ["Expected (assumption)", "DCS", "Manual", "Simulated"],
+                      "range": ["#8aa8c2", "#79e5b8", "#afadff", "#f3b975"]}, "legend": {"orient": "bottom", "title": None}},
+            "tooltip": [{"field": "Source"}, {"field": "Days out", "type": "quantitative", "format": ".1f"},
+                        {"field": "Seat factor", "type": "quantitative", "format": ".1%"}, {"field": "Observed PKT"}],
+        }, "layer": [{"transform": [{"filter": "datum.Source === 'Expected (assumption)'"}], "mark": {"type": "line", "strokeDash": [6, 3]}},
+                     {"transform": [{"filter": "datum.Source !== 'Expected (assumption)'"}], "mark": {"type": "point", "filled": True, "size": 90}}],
+    })
+
+
+def update_load(row: dict, route: dict, analyst: str) -> None:
+    """Capture a real reading, save it, and refresh all fare options on the flight."""
+    with st.expander("Update actual load", key="actual_load_expander", on_change="rerun"):
+        method = st.radio("Reading format", ["Seats sold", "Seat factor (%)"], horizontal=True, key=f"load_format_{row['flight_id']}")
+        with st.form(f"load_{row['flight_id']}"):
+            if method == "Seats sold":
+                sold = st.number_input("Actual seats sold", min_value=0, value=None, step=1)
+                capacity = st.number_input("Aircraft capacity", min_value=1, value=None, step=1)
+                fields = {"seats_sold": sold, "capacity": capacity}
+                ready = sold is not None and capacity is not None
+            else:
+                fraction = st.number_input("Actual seat factor (%)", min_value=0.0, max_value=100.0, value=None, step=.1)
+                capacity = st.number_input("Aircraft capacity (optional)", min_value=1, value=None, step=1)
+                fields = {"seat_factor": fraction / 100 if fraction is not None else None, "capacity": capacity}
+                ready = fraction is not None
+            note = st.text_input("Load note (optional)", max_chars=500)
+            if st.form_submit_button("Save actual load", disabled=not analyst):
+                if not ready:
+                    st.error("Enter a complete load reading.")
+                    return
+                try:
+                    api("/load", body={**route, "flight_id": row["flight_id"], "analyst": analyst, "note": note or None, **fields})
+                except ApiError as error:
+                    st.error(str(error))
+                else:
+                    st.session_state.feedback = f"Saved Manual load for {row['flight_code']}. The quote was recalculated."
+                    advice_for_day.clear()
+                    read_cached.clear()
+                    st.rerun()
+        if not analyst:
+            st.caption("Enter your analyst name above to record an actual load.")
+
+
+def decision_detail(row: dict, status: str, analyst: str, route: dict, revision: str) -> None:
     """Present the pricing effect, then record apply, override, decline, or undo."""
     with st.container(border=True, key="recommendation_detail"):
         st.subheader(f"{row['flight_code']} · {fare_label(row['fare_class'])}", help="The selected client fare option and its review controls.")
@@ -244,6 +316,18 @@ def decision_detail(row: dict, status: str, analyst: str) -> None:
         st.markdown(f"{money(row['current_price'])} → **{money(row['recommended_price'])}** ({row['change_pct']:+.1f}%)")
         low, high = row["guardrails"]["floor"], row["guardrails"]["ceiling"]
         st.caption(f"Allowed price range · {money(low)} to {money(high)} · {policy_label(row['policy_used'])}")
+        load = row["seat_factor"]
+        source = LOAD_LABELS[load["source"]]
+        st.badge(f"{source} · {load['value']:.0%} seat factor · {PACE_LABELS[load['pace']]}",
+                 color="orange" if load["is_simulated"] else "blue", help=LOAD_HELP)
+        inferred = "estimated " if load["seats_sold_is_estimated"] else ""
+        st.caption(f"{load['seats_sold']} {inferred}seats sold · {load['seats_remaining']} remaining · {load['capacity']} capacity ({load['capacity_source'].replace('_', ' ')})")
+        st.caption(f"Load as of {load['as_of_ts'][:16].replace('T', ' ')} PKT")
+        if load["scraper_seats_left"] is not None:
+            st.caption(f"Scraper hint · {load['scraper_seats_left']} shown on the booking site. Booking sites can cap this display.")
+        st.write(row["seat_factor_explanation"])
+        if row["policy_used"] != "baseline:seat_factor":
+            st.caption(f"Seat-factor rule comparison · {money(row['seat_factor_alternative']['price'])}")
         if row["explanation"]:
             st.write(row["explanation"][0])
         if len(row["explanation"]) > 1:
@@ -278,6 +362,9 @@ def decision_detail(row: dict, status: str, analyst: str) -> None:
             if st.button("Confirm decline", disabled=not analyst or not reason):
                 save_decision(row, analyst, "rejected", reason=reason, note=note.strip() or None)
         st.button("Find in Market Fares", type="tertiary", on_click=jump, args=("Market Fares", "market_table"))
+        update_load(row, route, analyst)
+        st.subheader("Booking curve", help=f"{LOAD_HELP} {PACE_HELP}")
+        booking_curve(row, route, revision)
 
 
 def decision_history(entries: list[dict]) -> None:
@@ -304,7 +391,7 @@ def decision_history(entries: list[dict]) -> None:
 
 
 def recommendations_panel(
-    advice: list[dict], market: list[dict], client: str, entries: list[dict], threshold: float
+    advice: list[dict], market: list[dict], client: str, entries: list[dict], threshold: float, route: dict, revision: str
 ) -> None:
     """Review pending and decided client fare options."""
     latest = {entry["recommendation_id"]: entry["decision"] for entry in reversed(entries)}
@@ -326,6 +413,8 @@ def recommendations_panel(
     frame = pd.DataFrame([{
         "Flight": row["flight_code"], "Departure PKT": row["departure_dt"][11:16],
         "Baggage": fare_label(row["fare_class"]), "Status": statuses[row["recommendation_id"]],
+        "Seat factor": row["seat_factor"]["value"], "Load source": LOAD_LABELS[row["seat_factor"]["source"]],
+        "Expected seat factor": row["seat_factor"]["expected_at_this_point"], "Pace": PACE_LABELS[row["seat_factor"]["pace"]],
         "Current PKR": row["current_price"], "Recommended PKR": row["recommended_price"],
         "Change %": row["change_pct"], "Position": FLAGS[row["flag"]], "Action": row["action"],
     } for row in advice])
@@ -359,7 +448,7 @@ def recommendations_panel(
                         st.rerun()
         with detail:
             if row:
-                decision_detail(row, statuses[row["recommendation_id"]], analyst)
+                decision_detail(row, statuses[row["recommendation_id"]], analyst, route, revision)
             else:
                 with st.container(border=True):
                     st.subheader("Fare details", help="Price change, guardrails and review actions for the selected option.")
@@ -409,16 +498,38 @@ def overview_panel(market: list[dict], client: str, route: dict, day: str, revis
         for column, (label, value, help_text) in zip(st.columns(5), metrics, strict=True):
             column.metric(label, value, help=help_text, border=True)
 
+    own = [item for item in market if item["airline"] == client]
+    if own:
+        advice, _ = advice_for_day(route, day, own, revision)
+        load_metrics(advice)
+
     with st.container(border=True, key="price_chart"):
         header, picker = st.columns([3, 2], vertical_alignment="center")
         header.subheader("Observed price history", help="Shows the selected client fare against the range of comparable public rivals. These are listed fares.")
         header.caption(f"{client} fare and the range of comparable public rival fares")
         with picker:
-            row = select_client_option([item for item in market if item["airline"] == client], "Client flight and baggage", "chart_option")
+            row = select_client_option(own, "Client flight and baggage", "chart_option")
         if row:
             price_history(row, route, day, revision)
         else:
             st.info("No priced client flights are available for this date.")
+
+
+def load_metrics(advice: list[dict]) -> None:
+    """Summarize one load per client flight and mark mixed-source metrics."""
+    flights = {row["flight_id"]: row["seat_factor"] for row in advice}
+    if not flights:
+        return
+    values = list(flights.values())
+    simulated = sum(value["is_simulated"] for value in values)
+    st.subheader("Seat factor and booking pace", help=f"{LOAD_HELP} {PACE_HELP}")
+    if simulated:
+        st.caption(f"{simulated} Simulated · {len(values) - simulated} actual flight readings")
+    a, b, c = st.columns(3)
+    label = "Average Simulated seat factor" if simulated == len(values) else "Average seat factor"
+    a.metric(label, f"{sum(item['value'] for item in values) / len(values):.0%}", help=LOAD_HELP, border=True)
+    b.metric("Flights ahead of pace", sum(item["pace"] == "ahead" for item in values), help=PACE_HELP, border=True)
+    c.metric("Flights behind pace", sum(item["pace"] == "behind" for item in values), help=PACE_HELP, border=True)
 
 
 def price_history(row: dict, route: dict, day: str, revision: str) -> None:
@@ -451,7 +562,7 @@ def flight_simulation(advice: list[dict]) -> None:
     """Explain the fixed-price comparison for the selected flight."""
     with st.container(border=True, key="sim_comparison"):
         st.subheader("Simulated revenue comparison", help="Compare two fixed fares for one flight. Each mean uses the same seeded arrivals, rival prices and purchase draws.")
-        st.caption("Each fare is held through departure. Revenue means ticket receipts before expenses.")
+        st.caption("Each fare is held through departure. Revenue counts new ticket receipts from the current reading onward, before expenses.")
         row = select_client_option(advice, "Flight and baggage for simulation", "sim_option")
         result = row.get("expected_revenue", {}) if row else {}
         if result.get("is_simulated") is not True or result["current"] is None or result["recommended"] is None:
@@ -466,29 +577,29 @@ def flight_simulation(advice: list[dict]) -> None:
                  help="Advisory minus current Simulated revenue. Percent change divides that difference by current Simulated revenue.")
         bookings = row.get("simulated_bookings", {})
         if bookings.get("is_simulated") is True:
-            capacity = bookings["capacity"]
             comparison = pd.DataFrame([
                 {"Measure": "Quoted fare", "Current price": money(row["current_price"]), "Advisory price": money(row["recommended_price"])},
-                {"Measure": "Mean Simulated seats sold", "Current price": f"{bookings['current']:.1f}", "Advisory price": f"{bookings['recommended']:.1f}"},
-                {"Measure": "Mean Simulated load factor", "Current price": f"{bookings['current'] / capacity:.1%}",
-                 "Advisory price": f"{bookings['recommended'] / capacity:.1%}"},
+                {"Measure": "Mean Simulated new bookings", "Current price": f"{bookings['current']:.1f}", "Advisory price": f"{bookings['recommended']:.1f}"},
+                {"Measure": "Mean Simulated departure seat factor", "Current price": f"{bookings['current_departure_seat_factor']:.1%}",
+                 "Advisory price": f"{bookings['recommended_departure_seat_factor']:.1%}"},
             ])
             st.dataframe(comparison, hide_index=True, height="auto")
-            st.caption(f"{bookings['scenarios']:,} Simulated runs per quote · {bookings['booking_window_days']:.1f}-day window from the last eligible scrape · "
-                       f"{capacity} Simulated seats at the start. Load factor is seats sold divided by capacity.")
+            load = row["seat_factor"]
+            st.caption(f"{bookings['scenarios']:,} Simulated runs per quote · {bookings['booking_window_days']:.1f} days remaining · "
+                       f"Opening seat factor {load['value']:.0%} ({LOAD_LABELS[load['source']]}). Departure seat factor includes opening seats and new bookings.")
 
 
 def policy_table(rows: list[dict]) -> None:
     """Show comparable simulated policy outcomes and readable metric definitions."""
     frame = pd.DataFrame([{
         "Policy": policy_label(row["policy"]), "Mean Simulated revenue PKR": round(row["mean_revenue"]),
-        "Simulated revenue SD PKR": round(row["std_revenue"]), "Mean Simulated load %": 100 * row["mean_load_factor"],
+        "Simulated revenue SD PKR": round(row["std_revenue"]), "Mean Simulated seat factor %": 100 * row["mean_load_factor"],
         **({"Mean Simulated seats sold": row["mean_seats"]} if "mean_seats" in row else {}),
     } for row in sorted(rows, key=lambda item: item["mean_revenue"], reverse=True)])
     st.dataframe(frame, hide_index=True, height="auto", column_config={
         "Mean Simulated revenue PKR": st.column_config.NumberColumn(format="localized", help="Average ticket receipts per run, before expenses."),
         "Simulated revenue SD PKR": st.column_config.NumberColumn(format="localized", help="How widely revenue varies across runs. A larger SD means more variation."),
-        "Mean Simulated load %": st.column_config.NumberColumn(format="%.1f%%", help="Mean share of available Simulated seats sold."),
+        "Mean Simulated seat factor %": st.column_config.NumberColumn(format="%.1f%%", help="Mean share of capacity sold by departure. Seat factor is also called load factor."),
         "Mean Simulated seats sold": st.column_config.NumberColumn(format="%.1f", help="Average number of seats sold per Simulated run."),
     })
 
@@ -512,7 +623,7 @@ def rl_evaluation(metadata: dict, study: dict) -> None:
                f"{scenarios['start']} to {scenarios['end']}. These flights were reserved for testing.")
     if "earliest_lead_days" in scenarios:
         st.caption(f"Booking windows from the last eligible scrape ranged from {scenarios['earliest_lead_days']:.1f} to "
-                   f"{scenarios['longest_lead_days']:.1f} days. Long windows can lead to high Simulated load factors.")
+                   f"{scenarios['longest_lead_days']:.1f} days. Long windows can lead to high Simulated seat factors.")
     labels = {variant["label"]: variant for variant in study["variants"]}
     selected = st.segmented_control("Simulated price sensitivity", list(labels), default=next(iter(labels)), required=True,
                                     help="How strongly a price increase reduces purchase probability. Only this assumption changes across settings.")
@@ -525,12 +636,12 @@ def rl_evaluation(metadata: dict, study: dict) -> None:
     c.metric("Simulated Q-learning win rate", f"{variant['paired_win_rate']:.1%}",
              help="Share of matched Simulated episodes where Q-learning earned strictly more than that comparator.", border=True)
     policy_table(variant["policies"])
-    st.caption("Mean revenue is the average per run. SD is the spread of revenues across runs. Load factor is the share of Simulated capacity sold.")
+    st.caption("Mean revenue is the average per run. SD is the spread of revenues across runs. Seat factor is the share of capacity sold at departure.")
     with st.expander("How the policies and test work"):
         st.markdown(
             f"- **Fixed multiplier** holds {study['fixed_multiplier']:.2f}× the starting fare, within guardrails. The multiplier was chosen using separate tuning flights.\n"
             "- **Keep current** holds the initial fare. **Match lowest**, **Index to median**, and **Time-based** update their quotes using the rival reference and their rule.\n"
-            "- **Q-learning** chooses a daily −10%, −5%, hold, +5%, or +10% step from time left, Simulated inventory, price position, and weekday. **Random control** chooses among the same steps randomly.\n"
+            "- **Seat factor** changes the fare using booking pace, market position and near-departure fullness. **Q-learning** chooses a daily −10%, −5%, hold, +5%, or +10% step using time left, seat factor, pace, market position, and weekday. **Random control** chooses among the same steps randomly.\n"
             "- Rival inputs start with the public market reference when available. Subsequent rival prices, sales, and revenues are Simulated. The test compares policies through departure. The API gives an analyst one advisory quote at a time."
         )
 
@@ -590,6 +701,9 @@ def model_panel(info: dict, metadata: dict) -> None:
             st.dataframe(pd.DataFrame(metrics).rename(columns={"airline": "Airline", "model": "Model", "rows": "Test fares",
                          "mae_pkr": "MAE PKR", "rmse_pkr": "RMSE PKR", "mape_pct": "MAPE %", "r2": "R²"}), hide_index=True,
                          column_config={"R²": st.column_config.NumberColumn(format="%.3f", help="1 is a perfect fit, 0 is as good as predicting the mean, and negative is worse than the mean.")})
+    load_feature = metadata.get("load_feature")
+    if load_feature:
+        st.caption(f"Fare-model seat factor · {load_feature['reason']}. Real training snapshots {load_feature['snapshots']}/{load_feature['minimum']}.")
     with st.container(border=True, key="simulation_assumptions"):
         st.subheader("Simulated demand assumptions", help="All parameters are hypothetical. No real DCS loads calibrated them.")
         st.write("Each booking window starts at the latest eligible scrape. The simulator draws a number of shoppers and a chance of purchase for each shopper. Price, time, and weekday affect those draws.")
@@ -640,7 +754,7 @@ def main() -> None:
         if reload:
             read_cached.clear()
             advice_for_day.clear()
-        revision = f"{info['data_hash']}:{info['model_version']}:{info.get('policy_version', '')}"
+        revision = f"{info['data_hash']}:{info['model_version']}:{info.get('policy_version', '')}:{info.get('load_version', 0)}"
         catalog = read_cached("/routes", {}, revision)
     except ApiError as error:
         st.error(str(error))
@@ -686,8 +800,9 @@ def main() -> None:
             "1. Choose a route and departure date.\n"
             f"2. Select a shaded {client} row in **Market Fares** or choose a fare in the **Review queue**.\n"
             "3. Enter your analyst name to apply, override, or decline a price.\n"
-            "4. Open **Decision history** to see revisions or export decisions.\n"
-            "5. Compare **Simulated** outcomes or check data freshness in **Model & Data**."
+            "4. **Seat factor** is the share of seats sold. **Pace** compares it to the expected share for the days left.\n"
+            "5. Use **Update actual load** to replace the Simulated estimate. Imported DCS or Manual readings always take priority.\n"
+            "6. Open **Decision history** to audit changes or **Simulation** to compare projected outcomes."
         )
     if message := st.session_state.pop("feedback", None):
         st.success(message)
@@ -729,7 +844,7 @@ def main() -> None:
                         st.warning("\n\n".join(errors))
                     if name == "Recommendations":
                         entries = api("/decisions")
-                        recommendations_panel(advice, market, client, entries, catalog["bulk_change_threshold_pct"])
+                        recommendations_panel(advice, market, client, entries, catalog["bulk_change_threshold_pct"], route, revision)
                     else:
                         metadata = api("/model-info") if info["model_version"] else {}
                         simulation_panel(advice, metadata)

@@ -13,19 +13,19 @@ from src.pricing.config import PricingConfig
 from src.pricing.rl.qlearn import Q_SHAPE
 from src.pricing.sim.evaluate import POLICIES, settings_hash
 
-STUDY_PATH = Path("models/v2/rl_policy.json")
-Q_TABLE_PATH = Path("models/v2/q_table.npy")
-STUDY_VERSION = 1
-SERVEABLE_RULES = (*POLICIES, "fixed_multiplier")
+STUDY_PATH = Path("models/v2/seat_factor_policy.json")
+Q_TABLE_PATH = Path("models/v2/q_table_seat_factor.npy")
+STUDY_VERSION = 2
+SERVEABLE_RULES = (*POLICIES, "fixed_multiplier", "seat_factor")
 COMPARISON_POLICIES = (*SERVEABLE_RULES, "random", "q_learning")
 POLICY_LABELS = dict(zip(COMPARISON_POLICIES, (
-    "Keep current", "Match lowest", "Index to median", "Time-based", "Fixed multiplier", "Random control", "Q-learning",
+    "Keep current", "Match lowest", "Index to median", "Time-based", "Fixed multiplier", "Seat factor", "Random control", "Q-learning",
 ), strict=True))
 
 
 def study_settings_hash(config: PricingConfig) -> str:
     """Fingerprint both the market assumptions and the learning configuration."""
-    payload = (STUDY_VERSION, settings_hash(config), config.rl.model_dump())
+    payload = (STUDY_VERSION, settings_hash(config), config.rl.model_dump(), config.seat_factor.model_dump())
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 

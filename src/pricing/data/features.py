@@ -6,11 +6,12 @@ from datetime import datetime
 import pandas as pd
 
 from src.predict import PAKISTAN_TIME
+from src.pricing.data.loads import LOAD_COLUMNS, coerce_load_types, parse_load
 
 LONG_COLUMNS = [
     "scrape_ts", "origin", "destination", "airline", "flight_code", "flight_id",
     "departure_dt", "fare_class", "tier_name", "price_pkr", "days_to_departure",
-    "is_domestic_direct",
+    "is_domestic_direct", *LOAD_COLUMNS,
 ]
 OBSERVATION_KEY = ["scrape_ts", "flight_id", "fare_class", "tier_name"]
 
@@ -73,6 +74,31 @@ def normalize_fares(raw: pd.DataFrame, domestic_airlines: list[str]) -> tuple[pd
         fares[column] = pd.to_datetime(fares[column].map(pakistan_datetime))
     late = fares["scrape_ts"] > fares["departure_dt"]
     fares = fares.loc[~late].copy()
+    loads, extras = [], []
+    for row in fares.to_dict("records"):
+        timestamp = row["scrape_ts"]
+        raw_timestamp = row.get("load_asof_ts")
+        if pd.notna(raw_timestamp) and str(raw_timestamp).strip():
+            try:
+                timestamp = pakistan_datetime(raw_timestamp)
+            except (ValueError, TypeError):
+                timestamp = None
+        load = parse_load(row, timestamp) if timestamp is not None and timestamp <= row["departure_dt"] else None
+        if load and load.load_source != "scraper" and timestamp != row["scrape_ts"]:
+            extra = {**row, **load.record(), "scrape_ts": timestamp, "price_pkr": None, "scraper_seats_left": None,
+                     "fare_class": "unknown", "tier_name": "__flight_load__"}
+            extras.append(extra)
+            load = parse_load({"seats_left": row.get("seats_left")}, row["scrape_ts"])
+        loads.append(load.record() if load else {})
+    for column in LOAD_COLUMNS:
+        fares[column] = [load.get(column) for load in loads]
+    coerce_load_types(fares)
+    fares["price_pkr"] = pd.to_numeric(fares["price_pkr"], errors="coerce").astype(float)
+    if extras:
+        separate = pd.DataFrame(extras)[fares.columns]
+        coerce_load_types(separate)
+        separate["price_pkr"] = float("nan")
+        fares = pd.concat([fares, separate], ignore_index=True)
     fares["flight_id"] = fares["departure_dt"].dt.strftime("%Y-%m-%d_%H:%M:%S_") + fares["flight_code"]
     fares["days_to_departure"] = (fares["departure_dt"] - fares["scrape_ts"]).dt.total_seconds() / 86_400
     fares["is_domestic_direct"] = fares["airline"].isin(domestic_airlines)

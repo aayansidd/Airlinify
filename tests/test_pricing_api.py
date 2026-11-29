@@ -12,6 +12,7 @@ from sklearn.dummy import DummyRegressor
 from src.pricing.api.main import create_app
 from src.pricing.config import load_config
 from src.pricing.data.features import LONG_COLUMNS
+from src.pricing.data.loads import LOAD_COLUMNS
 from src.pricing.rl.policy import COMPARISON_POLICIES, STUDY_VERSION, study_settings_hash
 from src.pricing.rl.qlearn import Q_SHAPE
 
@@ -28,7 +29,7 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
             "2026-12-05T19:00:00", "nil", "Basic", price, 9.29, domestic,
         ])
     fares_path, model_path = tmp_path / "fares.csv", tmp_path / "model.joblib"
-    pd.DataFrame(rows, columns=LONG_COLUMNS).to_csv(fares_path, index=False)
+    pd.DataFrame(rows, columns=[column for column in LONG_COLUMNS if column not in LOAD_COLUMNS]).to_csv(fares_path, index=False)
     estimator = DummyRegressor(strategy="constant", constant=40_000).fit([[0] * 6], [40_000])
     joblib.dump({"estimator": estimator, "metadata": {"model_version": "fixture"}}, model_path)
     audit_path = tmp_path / "audit.sqlite3"
@@ -65,6 +66,10 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert advice["expected_revenue"]["recommended"] > 0
         assert advice["simulated_bookings"]["is_simulated"]
         assert 0 < advice["simulated_bookings"]["recommended"] <= advice["simulated_bookings"]["capacity"]
+        assert advice["seat_factor"]["source"] == "simulated"
+        assert advice["simulated_bookings"]["recommended_departure_seat_factor"] >= advice["seat_factor"]["value"]
+        load_url = f"/load?flight_id={advice['flight_id']}&origin=ISB&destination=KHI"
+        assert client.get(load_url).json()["history"][0]["value"] == advice["seat_factor"]["value"]
         assert client.post("/recommend", json={**body, "airline": "Airblue"}).status_code == 403
         assert client.post("/recommend", json={**body, "fare_class": "30kg"}).status_code == 404
         history = client.get("/price-history" + day + "&flight_id=2026-12-05_19:00:00_PK-301&fare_class=nil")
@@ -114,6 +119,24 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         study_path.write_text(json.dumps(study), encoding="utf-8")
         assert client.get("/model-info").json()["rl"]["status"] == "needs_evaluation"
         assert client.post("/recommend", json=body).json()["policy_used"] == "baseline:market_index"
+
+        entry_load = {"flight_id": advice["flight_id"], "analyst": "Fixture analyst", "source": "manual"}
+        assert client.post("/load", json=entry_load).status_code == 422
+        entry_load.pop("source")
+        assert client.post("/load", json={**entry_load, "seats_sold": 121, "capacity": 120}).status_code == 422
+        assert client.post("/load", json={**entry_load, "seats_sold": 72, "capacity": 120, "as_of_ts": "2026-11-28T13:30:00"}).status_code == 201
+        actual = client.post("/recommend", json=body).json()["seat_factor"]
+        assert (actual["source"], actual["value"], actual["seats_remaining"], actual["is_simulated"]) == ("manual", .6, 48, False)
+        assert {row["source"] for row in client.get(load_url).json()["history"]} == {"manual", "simulated"}
+        assert client.post("/recommend", json={**body, "seat_factor": .52}).json()["seat_factor"]["value"] == .52
+        assert client.post("/recommend", json=body).json()["seat_factor"]["value"] == .6
+        current_fares = pd.read_csv(fares_path).reindex(columns=LONG_COLUMNS)
+        dcs = current_fares.iloc[0].copy()
+        dcs[["load_source", "load_asof_ts", "seat_factor", "capacity", "seats_sold"]] = ["dcs", "2026-11-30T13:30:00", .75, 120, 90]
+        pd.concat([current_fares, dcs.to_frame().T], ignore_index=True).to_csv(fares_path, index=False)
+        imported = client.post("/recommend", json=body).json()["seat_factor"]
+        assert (imported["source"], imported["value"], imported["seats_remaining"]) == ("dcs", .75, 30)
+        assert len(client.get("/decisions").json()) == 3
 
     other_config = tmp_path / "airblue.yaml"
     other_config.write_text(load_config().model_copy(update={"client_airline": "Airblue"}).model_dump_json(), encoding="utf-8")

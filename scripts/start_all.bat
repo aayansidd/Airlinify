@@ -17,5 +17,9 @@ if not exist "models\v2\sim_policy.json" (
     ".venv\Scripts\python.exe" scripts\evaluate_simulator.py
     if errorlevel 1 exit /b 1
 )
+if not exist "models\v2\seat_factor_policy.json" (
+    ".venv\Scripts\python.exe" scripts\train_rl.py
+    if errorlevel 1 echo The seat-factor study is unavailable. Starting with the rule-based fallback.
+)
 ".venv\Scripts\python.exe" scripts\start_all.py
 exit /b %errorlevel%

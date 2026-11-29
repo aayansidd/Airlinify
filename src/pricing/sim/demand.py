@@ -34,9 +34,13 @@ class SimulatorSettings(BaseModel):
 
     def seats(self, airline: str, flight_id: str, route: str) -> int:
         """Resolve a simulated capacity by route-qualified flight, flight, or airline."""
+        return self.capacity_override(airline, flight_id, route) or self.capacity
+
+    def capacity_override(self, airline: str, flight_id: str, route: str) -> int | None:
+        """Return an explicitly configured capacity when one exists."""
         return self.capacity_by_flight.get(
             f"{route}/{flight_id}",
-            self.capacity_by_flight.get(flight_id, self.capacity_by_airline.get(airline, self.capacity)),
+            self.capacity_by_flight.get(flight_id, self.capacity_by_airline.get(airline)),
         )
 
 
@@ -52,12 +56,12 @@ class BookingDraws:
     urgency: np.ndarray
     sensitivity_factor: float
 
-    def bookings(self, price: float, sensitivity: float) -> np.ndarray:
+    def bookings(self, price: float, sensitivity: float, seats_remaining: int | None = None) -> np.ndarray:
         """Return simulated seats sold per episode, capped by remaining inventory."""
         logits = self.urgency - sensitivity * self.sensitivity_factor * (price / self.reference - 1)
         probability = 1 / (1 + np.exp(-np.clip(logits, -700, 700)))
         purchases = self.arrivals_mask & (self.purchase_uniforms < probability[..., None])
-        return np.minimum(self.capacity, purchases.sum(axis=(1, 2)))
+        return np.minimum(self.capacity if seats_remaining is None else seats_remaining, purchases.sum(axis=(1, 2)))
 
 
 def simulated_draws(

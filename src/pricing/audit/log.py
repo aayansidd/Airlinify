@@ -25,6 +25,14 @@ def initialize(path: Path) -> None:
                 decided_at TEXT NOT NULL, analyst TEXT NOT NULL, decision TEXT NOT NULL,
                 final_price INTEGER, note TEXT
             );
+            CREATE TABLE IF NOT EXISTS flight_loads (
+                id INTEGER PRIMARY KEY, route TEXT NOT NULL, flight_id TEXT NOT NULL,
+                load_asof_ts TEXT NOT NULL, created_at TEXT NOT NULL, source TEXT NOT NULL,
+                seats_sold INTEGER, capacity INTEGER, seat_factor REAL,
+                analyst TEXT, note TEXT
+            );
+            CREATE INDEX IF NOT EXISTS flight_load_history ON flight_loads (route, flight_id, load_asof_ts, id);
+            CREATE UNIQUE INDEX IF NOT EXISTS one_simulated_opening ON flight_loads (route, flight_id) WHERE source = 'simulated';
         """)
         with db:
             db.execute("BEGIN IMMEDIATE")

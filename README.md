@@ -30,16 +30,21 @@ The API uses Q-learning only if it beats every comparator on held-out flights at
 
 Demand and revenue are **simulated**. From each flight's latest eligible market scrape to departure, the simulator draws daily Poisson arrivals, increasing the rate as departure approaches and on weekends. A logistic purchase probability depends on urgency and the quote relative to the simulated rival median. The simulated rival prices are the model fare with seeded proportional Gaussian noise. Capacity defaults to 150 seats and can be overridden by airline or flight in `config/config.yaml`. No DCS loads have calibrated these assumptions. [V2 specification](PROJECT_SPEC.md)
 
-Phase 5 compares four fixed quotes through departure. Phase 6 also lets policies reprice each day, tunes a fixed price multiplier on separate flights, and tests all seven policies on later departures. The **Simulation** tab explains both the per-flight fixed-quote comparison and the held-out policy test. It shows Simulated bookings, load factor, mean revenue, revenue variation, and the effect of changing price sensitivity. **Model & Data** explains fare prediction errors on reserved public listings. [Phase 5 comparison](reports/sim_results.md) · [Phase 6 results](reports/rl_results.md)
+Phase 5 compares four fixed quotes through departure. Phase 6 adds daily repricing and tunes a fixed price multiplier on separate flights. Phase 6.5 adds a guardrailed seat-factor rule and compares it with those policies on the held-out flights. **Simulation** explains the per-flight fixed-quote comparison and the held-out policy test, including departure seat factor and price sensitivity. **Model & Data** explains fare prediction errors on reserved public listings. [Phase 6 results](reports/rl_results.md) · [Demand diagnostics](reports/seat_factor_curve.md) · [Phase 6.5 results](reports/seat_factor_results.md)
+
+Seat factor (load factor) is seats sold divided by capacity. Pace compares the reading with the assumed booking curve at the same lead time. In a flight's recommendation detail, use **Update actual load** to add a manual reading and immediately refresh its advice. The latest usable DCS or Manual reading wins. Scraper `seats_left` is shown as a weak hint. Where actual seat factor is unavailable, a flight-seeded estimate is stored once and marked **Simulated**. Revenue and departure projections remain **Simulated** even if the opening seat factor came from a real reading.
+
+The archive accepts `DCS LOAD` workbook cells and optional CSV fields `seats_sold`, `capacity`, `seat_factor`, `load_source`, `load_asof_ts`, and `seats_left`. A single workbook load without its own timestamp is attributed to the latest eligible snapshot header. Exact capacities can be entered under `simulator.capacity_by_airline` or `simulator.capacity_by_flight` using `ROUTE/flight_id`. A seat count without reported capacity uses the configured capacity and shows when the default 150-seat denominator is assumed. The optional `use_load_in_fare_model` flag is off by default and requires 200 distinct real training snapshots by default. [PIA flights needing capacity](reports/pia_capacity_needed.csv)
 
 ```cmd
 .venv\Scripts\python.exe scripts\refresh_data.py
 .venv\Scripts\python.exe scripts\refresh_data.py --retrain
 .venv\Scripts\python.exe scripts\evaluate_simulator.py
 .venv\Scripts\python.exe scripts\train_rl.py
+.venv\Scripts\python.exe scripts\check_price_curve.py
 ```
 
-The refresh scans both raw folders for Excel sheets and CSV files, logs skipped sources, and appends observations while preserving the existing archive. It uses the published snapshot/flight/class/tier key within each route. **Model & Data** shows whether the model matches the archive. Use **Reload data** there or in the sidebar to reread the processed fare table. After refreshing the data and fare model, rerun the two policy evaluations to update their results. On a fresh checkout, `scripts\start_all.bat` starts the working baseline and `scripts\train_rl.py` generates the held-out study locally.
+The refresh scans both raw folders, logs skipped sources, and appends observations while preserving existing priced entries. The archive migration keeps a pre–seat-factor CSV copy. The SQLite migration adds `flight_loads` and indexes, preserving prior recommendations and decisions. **Reload data** in **Model & Data** rereads the processed fare table. After refreshing the data and fare model, rerun both policy evaluations to update their results. `scripts\start_all.bat` builds the Phase 6.5 study if missing and uses the baseline fallback if training is unavailable.
 
 ## Earlier Airlinify demos
 

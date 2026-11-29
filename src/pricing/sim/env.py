@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from src.pricing.config import SeatFactorSettings
+from src.pricing.recommend.seat_factor import expected_factor, pace_class
+
 if TYPE_CHECKING:
     from src.pricing.recommend.service import FareQuote
     from src.pricing.sim.demand import BookingDraws
@@ -17,33 +20,44 @@ PRICE_CHANGES = (-0.10, -0.05, 0.0, 0.05, 0.10)
 DAY_BANDS = (1, 3, 7, 14, 21)
 SEAT_FRACTION_BANDS = (0.10, 0.25, 0.50, 0.75)
 PRICE_INDEX_BANDS = (0.90, 0.98, 1.02, 1.10)
-STATE_SHAPE = (len(DAY_BANDS) + 1, len(SEAT_FRACTION_BANDS) + 1, len(PRICE_INDEX_BANDS) + 1, 7)
-State = tuple[int, int, int, int]
+PACE_BANDS = ("behind", "on_pace", "ahead")
+STATE_SHAPE = (len(DAY_BANDS) + 1, len(SEAT_FRACTION_BANDS) + 1, len(PRICE_INDEX_BANDS) + 1, 7, len(PACE_BANDS))
+State = tuple[int, int, int, int, int]
+DEFAULT_SEAT_SETTINGS = SeatFactorSettings()
 
 
-def pricing_state(days: float, remaining: int, capacity: int, price: float, median: float, weekday: int) -> State:
+def pricing_state(days: float, remaining: int, capacity: int, price: float, median: float, weekday: int,
+                  settings: SeatFactorSettings, expected: float) -> State:
     """Bucket the time, inventory fraction and price index, plus booking-day weekday."""
-    return (bisect_right(DAY_BANDS, days), bisect_right(SEAT_FRACTION_BANDS, remaining / capacity),
-            bisect_right(PRICE_INDEX_BANDS, price / median), weekday)
+    factor = 1 - remaining / capacity
+    return (bisect_right(DAY_BANDS, days), bisect_right(SEAT_FRACTION_BANDS, factor),
+            bisect_right(PRICE_INDEX_BANDS, price / median), weekday,
+            PACE_BANDS.index(pace_class(factor - expected, settings.pace_threshold)))
 
 
-def initial_state(quote: FareQuote, capacity: int) -> State:
-    """Represent an advisory quote using only its public reference and simulated capacity."""
-    return pricing_state(quote.days, capacity, capacity, quote.current, quote.market["median"] or quote.expected,
-                         quote.as_of.weekday())
+def initial_state(quote: FareQuote, capacity: int, opening_seats: int = 0, settings: SeatFactorSettings = DEFAULT_SEAT_SETTINGS,
+                  days: float | None = None) -> State:
+    """Represent the first quote with current seat factor and pace."""
+    lead = quote.days if days is None else days
+    return pricing_state(lead, capacity - opening_seats, capacity, quote.current, quote.market["median"] or quote.expected,
+                         (quote.departure - timedelta(days=lead)).weekday(), settings, expected_factor(lead, settings))
 
 
 class PricingEnv:
     """Replay one seeded booking path, sharing rivals and arrivals across policies."""
 
-    def __init__(self, quote: FareQuote, draws: BookingDraws, episode: int, sensitivity: float):
+    def __init__(self, quote: FareQuote, draws: BookingDraws, episode: int, sensitivity: float, *, opening_seats: int = 0,
+                 seat_settings: SeatFactorSettings = DEFAULT_SEAT_SETTINGS):
         self.quote = quote
         self.draws = draws
         self.episode = episode
         self.sensitivity = sensitivity * draws.sensitivity_factor
         self.horizon = draws.reference.shape[1]
         self.day = 0
-        self.remaining = draws.capacity
+        self.opening_seats = opening_seats
+        self.remaining = draws.capacity - opening_seats
+        self.seat_settings = seat_settings
+        self.expected_curve = [expected_factor(quote.days - day, seat_settings) for day in range(self.horizon)]
         self.price = quote.current
 
     @property
@@ -72,14 +86,14 @@ class PricingEnv:
 
     def _state(self) -> State:
         return pricing_state(self.days_remaining, self.remaining, self.draws.capacity, self.price, self.rival_median,
-                             (self.quote.as_of + timedelta(days=self.day)).weekday())
+                             (self.quote.as_of + timedelta(days=self.day)).weekday(), self.seat_settings, self.expected_curve[self.day])
 
     def reset(self) -> tuple[State | None, dict]:
         """Restart the same replay without redrawing randomness."""
         self.day = 0
-        self.remaining = self.draws.capacity
+        self.remaining = self.draws.capacity - self.opening_seats
         self.price = self.quote.current
-        return (initial_state(self.quote, self.draws.capacity) if self.active else None), {}
+        return (self._state() if self.active else None), {}
 
     def step(self, action: int) -> tuple[State | None, float, bool, bool, dict]:
         """Choose a relative change and receive that day's simulated PKR revenue."""

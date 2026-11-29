@@ -11,10 +11,11 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from src.clean import METADATA_HEADERS, ROUTE_PATTERN, fill_departure_dates, parse_price
 from src.pricing.data.features import LONG_COLUMNS, normalize_fares, pakistan_datetime
+from src.pricing.data.loads import RAW_LOAD_COLUMNS
 
 RAW_COLUMNS = [
     "scrape_ts", "origin", "destination", "airline", "flight_code",
-    "departure_dt", "fare_class", "tier_name", "price_pkr",
+    "departure_dt", "fare_class", "tier_name", "price_pkr", *RAW_LOAD_COLUMNS,
 ]
 CSV_REQUIRED = {"scrape_ts", "origin", "destination", "airline", "flight_code", "departure_dt"}
 
@@ -63,6 +64,7 @@ def _sheet(rows: list[tuple], shared_routes: set[tuple[str, str]]) -> pd.DataFra
         headers.index(name) for name in METADATA_HEADERS
     )
     entries = [row for row in rows[location + 1:] if row[airline_column] and row[code_column]]
+    load_columns = {str(label).strip().lower().replace(" ", "_"): i for i, label in enumerate(headers)}
     dates = fill_departure_dates((row[date_column] for row in entries), min(snapshots.values()).date())
     records = []
     for row, departure_date in zip(entries, dates, strict=True):
@@ -72,15 +74,19 @@ def _sheet(rows: list[tuple], shared_routes: set[tuple[str, str]]) -> pd.DataFra
         elif not isinstance(departure_time, time):
             departure_time = pd.to_datetime(str(departure_time), format="%I:%M %p").time()
         departure = datetime.combine(departure_date, departure_time)
+        load_at = max((snapshot for snapshot in snapshots.values() if snapshot <= departure), default=None)
         records.extend([
             timestamp, origin, destination, str(row[airline_column]), str(row[code_column]), departure,
             row[baggage_column], row[tier_column], parse_price(row[column]),
+            *(row[load_columns[name]] if name in load_columns and timestamp == load_at else None for name in RAW_LOAD_COLUMNS),
         ] for column, timestamp in snapshots.items())
     return pd.DataFrame(records, columns=RAW_COLUMNS)
 
 
 def _csv(path: Path) -> pd.DataFrame:
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    frame = frame.rename(columns={name: name.strip().lower().replace(" ", "_") for name in frame
+                                  if name.strip().lower().replace(" ", "_") in RAW_LOAD_COLUMNS})
     price_column = "price" if "price" in frame else "price_pkr"
     missing = (CSV_REQUIRED | {price_column}) - set(frame)
     if missing:
@@ -89,7 +95,10 @@ def _csv(path: Path) -> pd.DataFrame:
         raise ValueError("contains non-PKR prices")
     price = frame[price_column]
     if "status" in frame:
-        price = price.where(~frame["status"].str.strip().str.lower().isin(("not_listed", "error")), "")
+        listed = ~frame["status"].str.strip().str.lower().isin(("not_listed", "error"))
+        price = price.where(listed, "")
+        if "seats_left" in frame:
+            frame["seats_left"] = frame["seats_left"].where(listed, "")
     frame["price_pkr"] = price.map(parse_price)
     if "fare_class" not in frame:
         frame = frame.rename(columns={"baggage": "fare_class"})

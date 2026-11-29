@@ -44,6 +44,37 @@ class RLSettings(BaseModel):
     final_exploration: float = Field(default=0.05, ge=0, le=1)
 
 
+class SeatFactorSettings(BaseModel):
+    """Assumptions for the booking curve, demand response and seat-factor policy."""
+
+    booking_curve: dict[int, float] = Field(default_factory=lambda: {0: .90, 3: .78, 7: .64, 14: .45, 21: .26, 30: .12, 40: 0})
+    pace_threshold: float = Field(default=.08, gt=0, lt=1)
+    close_days: float = Field(default=7, gt=0)
+    late_days: float = Field(default=3, gt=0)
+    high_factor: float = Field(default=.85, gt=0, le=1)
+    low_factor: float = Field(default=.40, ge=0, lt=1)
+    min_step: float = Field(default=.04, gt=0, lt=1)
+    max_step: float = Field(default=.12, gt=0, lt=1)
+    step_per_gap: float = Field(default=.35, gt=0)
+    late_small_cut: float = Field(default=.02, gt=0, lt=1)
+    close_raise_to_ceiling: float = Field(default=.35, gt=0, le=1)
+    close_low_cut: float = Field(default=.12, gt=0, lt=1)
+    purchase_intercept: float = Field(default=-.6, allow_inf_nan=False)
+    price_sensitivity: float = Field(default=4, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_curve(self) -> "SeatFactorSettings":
+        """Require a bounded curve that fills as departure approaches and coherent thresholds."""
+        points = sorted(self.booking_curve.items())
+        if len(points) < 2 or points[0][0] != 0 or any(not 0 <= factor <= 1 for _, factor in points):
+            raise ValueError("Booking curve needs a day-zero point and at least one earlier point, with factors in [0, 1].")
+        if any(a < b for (_, a), (_, b) in zip(points, points[1:])):
+            raise ValueError("Expected seat factor must increase or stay flat as departure approaches.")
+        if self.low_factor >= self.high_factor or self.min_step > self.max_step or self.late_days > self.close_days:
+            raise ValueError("Seat factor thresholds or price steps are out of order.")
+        return self
+
+
 class PricingConfig(BaseModel):
     """Settings for a single local client deployment."""
 
@@ -54,6 +85,9 @@ class PricingConfig(BaseModel):
     simulator: dict
     workflow: Workflow = Field(default_factory=Workflow)
     rl: RLSettings = Field(default_factory=RLSettings)
+    seat_factor: SeatFactorSettings = Field(default_factory=SeatFactorSettings)
+    use_load_in_fare_model: bool = False
+    min_real_load_snapshots: int = Field(default=200, ge=1)
 
     @model_validator(mode="after")
     def validate_airlines(self) -> "PricingConfig":

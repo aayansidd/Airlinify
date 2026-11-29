@@ -9,8 +9,10 @@ import numpy as np
 import pandas as pd
 
 from src.pricing.config import PricingConfig, load_config
+from src.pricing.audit.log import AUDIT_PATH
 from src.pricing.data.clean import LONG_PATH, _write_text, data_summary, read_fares
 from src.pricing.models.fare_model import MODEL_PATH
+from src.pricing.models.load_features import REAL_FEATURE, attach_real_loads
 from src.pricing.recommend.service import FareQuote, latest_options, prepare_quote
 from src.pricing.sim.demand import SimulatorSettings, simulated_draws
 
@@ -84,6 +86,8 @@ def _report(result: dict) -> str:
 
 def eligible_quotes(data: pd.DataFrame, model: dict, settings: PricingConfig) -> list[FareQuote]:
     """Use one priced domestic option per route and flight, preferring no checked baggage."""
+    if settings.use_load_in_fare_model and REAL_FEATURE in model["metadata"].get("features", []):
+        data = attach_real_loads(data, settings, AUDIT_PATH)
     own = data.loc[
         data["airline"].eq(settings.client_airline) & data["is_domestic_direct"]
         & data["price_pkr"].gt(0) & data["fare_class"].ne("unknown")
@@ -98,6 +102,7 @@ def eligible_quotes(data: pd.DataFrame, model: dict, settings: PricingConfig) ->
         prepare_quote(
             data, model, settings, origin=row.origin, destination=row.destination, airline=row.airline,
             flight_code=row.flight_code, departure_dt=row.departure_dt, fare_class=row.fare_class,
+            real_seat_factor=getattr(row, REAL_FEATURE, None),
         ) for row in flights.itertuples()
     ]
 

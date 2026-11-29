@@ -17,6 +17,7 @@ def main() -> None:
     try:
         info = run_pipeline().attrs["refresh"]
         print(f"{info['new_rows']:,} new rows; {info['rows']:,} total; {info['scrape_days']} scrape days.")
+        print(f"{info['enriched_load_rows']:,} existing rows supplemented with load data.")
         print(f"Departures {info['departure_start']} to {info['departure_end']}. Routes {', '.join(info['routes'])}.")
         if info["scrape_days"] > 1:
             print("Multiple scrape days: the time signal is no longer single-day, and evaluation also holds out later scrapes.")
