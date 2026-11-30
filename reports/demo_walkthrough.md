@@ -1,0 +1,13 @@
+# Five-minute Airlinify demo
+
+From the project root in Windows Command Prompt, run `scripts\start_all.bat`. Keep the window open and open the dashboard. Start with **ISB → KHI**, **December 5, 2026**, and **Baseline (default spread)**. [Open Airlinify](http://127.0.0.1:8502)
+
+| Time | On screen | What to say |
+| --- | --- | --- |
+| 0:00–0:45 | Open **Overview**. Point to the last observed time, the price index and the seat-factor tiles. | “I manage PIA fares. I pick a route and departure date to see PIA’s prices against public rival listings. A 100% price index means parity with the comparable rival median. For bookings, the board shows the source next to each seat-factor reading.” |
+| 0:45–1:30 | Open **Market Fares**, turn on **Client flights only**, and select the 10:00 PKT **PK-301** row with **20 kg**. The selection opens its recommendation. | “I compare like baggage allowances, then open a specific fare. The quote shows the proposed change, booking pace and the price floor and ceiling. The expected booking curve is an assumption.” |
+| 1:30–2:35 | On a Pending fare, enter **Demo Analyst** and click **Apply recommendation**. Open **Decision history** and filter to **Accepted**. Show the recorded analyst, price and CSV export. For a read-only rehearsal, show **Override price** and its guardrails. | “I decide whether to apply, override or decline the quote. An override must fit the guardrails. My decision is stored locally with its price and timestamp. Undo adds a Pending entry to the history.” |
+| 2:35–3:55 | Open **Simulation**. Compare the current and advisory fare’s Simulated revenue and departure seat factor. Switch to **Stress test**, then return to **Baseline**. | “The comparison replays both prices on the same hypothetical booking paths. The scenario changes assumed demand and booking shocks. Actual DCS or Manual loads take priority when available. The seat-factor rule led at all three sensitivity levels in each scenario.” |
+| 3:55–5:00 | Open **Model & Data**. Show the average fare error and the **Recommendation behaviour** grid. Select **14 days** and point to the 20% seat-factor row above market. Use **Demand is simulated** to reach the assumptions. | “LightGBM’s average error was about PKR 2,150 on 340 reserved listings. At 14 days with a Simulated 20% seat factor and a fare above the median, the grid shows a cut. This checks the rule’s logic. Real-flight validation needs actual bookings.” |
+
+Applying a quote writes a decision to the current local audit database. For repeat demos, choose a Pending fare or use Undo to append a Pending entry. The dashboard opens with archived fare snapshots, so use the sample departure date even if today’s date differs.
