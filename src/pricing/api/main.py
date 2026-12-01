@@ -18,7 +18,7 @@ from src.pricing.api.schemas import BulkDecisionRequest, DecisionRequest, Manual
 from src.pricing.audit.loads import as_observation, manual_load_version, save_load, saved_loads, scenario_opening
 from src.pricing.audit.log import AUDIT_PATH, bulk_accept, initialize, list_decisions, record_decision, record_recommendation
 from src.pricing.config import CONFIG_PATH, load_config
-from src.pricing.data.clean import LONG_PATH, data_summary, read_fares
+from src.pricing.data.clean import LONG_PATH, QUALITY_PATH, RAW_DIR, data_summary, read_fares, run_pipeline
 from src.pricing.data.features import pakistan_datetime
 from src.pricing.data.loads import LoadObservation, REAL_SOURCES, load_rows
 from src.pricing.models.fare_model import MODEL_PATH
@@ -48,6 +48,8 @@ def create_app(
     dashboard_path: Path = DEFAULT_DASHBOARD,
     rl_study_path: Path = STUDY_PATH,
     q_table_path: Path = Q_TABLE_PATH,
+    raw_dir: Path = RAW_DIR,
+    quality_report_path: Path = QUALITY_PATH,
 ) -> FastAPI:
     """Create a single-client app using local data, model, and audit paths."""
     settings = load_config(config_path)
@@ -93,6 +95,10 @@ def create_app(
     def cached_data_info(modified_ns: int):
         return data_summary(cached_fares(modified_ns), fares_path)
 
+    def clear_fare_cache():
+        cached_fares.cache_clear()
+        cached_data_info.cache_clear()
+
     def policies(model: dict, scenario: SimulationScenario):
         """Resolve the current experiment, fallback rule and verified learned table once per request."""
         try:
@@ -107,8 +113,7 @@ def create_app(
     @api.get("/data-info")
     def data_info(reload: bool = False, simulation_scenario: SimulationScenario = DEFAULT_SCENARIO):
         if reload:
-            cached_fares.cache_clear()
-            cached_data_info.cache_clear()
+            clear_fare_cache()
         try:
             stat = fares_path.stat()
             summary = cached_data_info(stat.st_mtime_ns)
@@ -138,6 +143,18 @@ def create_app(
             "load_version": manual_load_version(audit_path),
             "simulation_scenario": simulation_scenario,
         }
+
+    @api.post("/refresh-data")
+    def refresh_data():
+        """Import local raw files and report what changed in the processed archive."""
+        try:
+            fares = run_pipeline(raw_dir, fares_path, quality_report_path, config_path)
+        except OSError as error:
+            raise HTTPException(503, "Could not refresh the fare archive. Close any open processed fare files and retry.") from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        clear_fare_cache()
+        return fares.attrs["refresh"]
 
     @api.get("/health")
     def health(request: Request):

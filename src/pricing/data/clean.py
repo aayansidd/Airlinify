@@ -15,6 +15,7 @@ from src.pricing.data.features import LONG_COLUMNS, OBSERVATION_KEY
 from src.pricing.data.load import load_sources
 from src.pricing.data.loads import LOAD_COLUMNS, REAL_SOURCES, coerce_load_types
 
+RAW_DIR = Path("data/raw")
 LONG_PATH = Path("data/processed/fares_long.csv")
 QUALITY_PATH = Path("reports/data_quality.md")
 RANDOM_SEED = 42
@@ -106,7 +107,7 @@ def _quality_report(fares: pd.DataFrame, sources: list[dict], late: int, duplica
 
 
 def run_pipeline(
-    raw_dir: Path = Path("data/raw"),
+    raw_dir: Path = RAW_DIR,
     output: Path = LONG_PATH,
     report: Path = QUALITY_PATH,
     config_path: Path = CONFIG_PATH,

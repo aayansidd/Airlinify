@@ -17,6 +17,38 @@ from src.pricing.rl.policy import COMPARISON_POLICIES, STUDY_VERSION, study_sett
 from src.pricing.rl.qlearn import Q_SHAPE
 
 
+def test_refresh_endpoint_imports_new_raw_files_and_updates_cached_views(tmp_path):
+    raw = tmp_path / "raw"
+    (raw / "scrapes").mkdir(parents=True)
+    fares_path = tmp_path / "fares.csv"
+    quality_path = tmp_path / "quality.md"
+    model_path = tmp_path / "unused-model.joblib"
+    common = {"origin": "ISB", "destination": "KHI", "airline": "PIA", "departure_dt": "2026-12-05T19:00:00", "baggage": "nil"}
+    pd.DataFrame([{**common, "flight_code": "PK-301", "scrape_ts": "2026-11-26T12:00:00", "price": 30_000}]).to_csv(raw / "initial.csv", index=False)
+    app = create_app(fares_path=fares_path, model_path=model_path, audit_path=tmp_path / "audit.sqlite3",
+                     raw_dir=raw, quality_report_path=quality_path)
+    market = "/market-prices?origin=ISB&destination=KHI&date=2026-12-05"
+
+    with TestClient(app) as client:
+        assert client.post("/refresh-data").json()["new_rows"] == 1
+        assert client.get("/data-info").json()["rows"] == 1
+        assert len(client.get(market).json()) == 1
+
+        pd.DataFrame([{**common, "flight_code": "PK-309", "scrape_ts": "2026-11-27T12:00:00", "price": 33_000}]).to_csv(raw / "scrapes/followup.csv", index=False)
+        refreshed = client.post("/refresh-data")
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["new_rows"] == 1
+        assert refreshed.json()["scrape_days"] == 2
+        assert client.get("/data-info").json()["rows"] == 2
+        assert {row["flight_code"] for row in client.get(market).json()} == {"PK-301", "PK-309"}
+
+        archive = fares_path.read_bytes()
+        assert client.post("/refresh-data").json()["new_rows"] == 0
+        assert fares_path.read_bytes() == archive
+        assert "scrapes/followup.csv" in quality_path.read_text(encoding="utf-8")
+        assert not model_path.exists()
+
+
 def test_client_day_can_be_reviewed_and_audited(tmp_path):
     rows = []
     for airline, code, price, domestic in (

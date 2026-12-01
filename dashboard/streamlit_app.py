@@ -53,14 +53,17 @@ class ApiError(Exception):
 
 @st.cache_resource
 def _client() -> httpx.Client:
-    return httpx.Client(base_url=API, timeout=12, trust_env=False)
+    return httpx.Client(base_url=API, trust_env=False)
 
 
-def api(path: str, params: dict | None = None, body: dict | None = None):
+def api(path: str, params: dict | None = None, body: dict | None = None, *, timeout: float = 12):
     """Send a local API request and surface readable backend messages."""
     try:
-        response = _client().request("POST" if body is not None else "GET", path, params=params, json=body)
+        response = _client().request("POST" if body is not None else "GET", path, params=params, json=body,
+                                     timeout=httpx.Timeout(timeout, connect=5))
         result = response.json()
+    except httpx.TimeoutException as error:
+        raise ApiError("The local pricing API took too long to respond.") from error
     except (ValueError, httpx.RequestError) as error:
         raise ApiError("The local pricing API is unavailable. Start scripts\\start_all.bat and retry.") from error
     if response.is_error:
@@ -150,7 +153,7 @@ def scroll_to_anchor() -> None:
 
 
 def request_data_reload() -> None:
-    """Request a processed-data reload on the next render."""
+    """Request a raw-data import on the next render."""
     st.session_state.reload_data = True
 
 
@@ -741,7 +744,7 @@ def model_panel(info: dict, metadata: dict, revision: str) -> None:
         c.metric("Scrape coverage", f"{info['scrape_days']} days", help="Distinct dates on which public fares were observed.")
         st.caption(f"Model version · {info['model_version'] or 'Unavailable'}")
         st.button("Reload data", key="model_reload", on_click=request_data_reload,
-                  help="Rereads processed fares. Use the refresh script to ingest raw files or retrain.")
+                  help="Import workbooks and CSV files from data/raw and refresh the fare views.")
         st.caption(f"{info['rows']:,} processed observations · Refreshed {info['last_refreshed'][:16].replace('T', ' ')} UTC")
     st.caption("The model sees public listed fares. Lead time, calendar date, and scrape coverage remain intertwined.")
     st.subheader("Fare prediction accuracy", help="These errors compare estimated prices with public listings reserved for testing. Smaller errors are better.")
@@ -813,27 +816,35 @@ def main() -> None:
     scenario = st.session_state.active_scenario
     scenario_params = {"simulation_scenario": scenario}
     st.sidebar.button("Reload data", key="sidebar_reload", on_click=request_data_reload,
-                      help="Re-read the processed fare table and refresh the views.")
+                      help="Import workbooks and CSV files from data/raw and refresh the fare views.")
     reload = st.session_state.pop("reload_data", False)
-    try:
-        info = api("/data-info", {**scenario_params, "reload": "true"} if reload else scenario_params)
-        if reload:
+    if reload:
+        try:
+            with st.spinner("Importing raw fare files…"):
+                refreshed = api("/refresh-data", body={}, timeout=120)
+        except ApiError as error:
+            st.error(f"Data reload failed. {error}")
+        else:
             read_cached.clear()
             advice_for_day.clear()
+            st.toast(f"{refreshed['new_rows']:,} new observations added · {refreshed['rows']:,} total.")
+            for source in refreshed["sources"]:
+                if source["status"] == "Skipped" and source["reason"] not in {"unsupported file type", "temporary Office file"}:
+                    st.warning(f"Skipped {source['file']} ({source['reason']}).")
+    try:
+        info = api("/data-info", scenario_params)
         revision = f"{info['data_hash']}:{info['model_version']}:{info.get('policy_version', '')}:{info.get('load_version', 0)}:{scenario}"
         catalog = read_cached("/routes", {}, revision)
     except ApiError as error:
         st.error(str(error))
         st.stop()
-    if reload:
-        st.toast("Processed fares reloaded.")
     st.sidebar.caption(f"Data last refreshed · {info['last_refreshed'][:16].replace('T', ' ')} UTC")
     st.sidebar.metric("Scrape days", info["scrape_days"], help="Number of distinct dates with observed scrape timestamps.")
     st.sidebar.metric("Rows", f"{info['rows']:,}", help="Processed observations, including missing listed prices.")
     if info["model_stale"]:
         st.sidebar.warning("The fare model is out of date.")
-    with st.sidebar.expander("Ingest files or retrain"):
-        st.caption("Reload data rereads the processed fare table. To ingest raw files and retrain, run this command.")
+    with st.sidebar.expander("Retrain the fare model"):
+        st.caption("Reload data imports raw files. Run this command when you want to retrain the fare model.")
         st.code(r".venv\Scripts\python.exe scripts\refresh_data.py --retrain", language=None)
 
     client = catalog["client_airline"]
