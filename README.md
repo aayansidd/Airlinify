@@ -62,7 +62,7 @@ The archive accepts `DCS LOAD` workbook cells and optional CSV fields `seats_sol
 .venv\Scripts\python.exe scripts\behaviour_test.py
 ```
 
-**Reload data** in the sidebar or **Model & Data** imports workbooks and CSVs from both raw folders, appends unique observations, and shows how many rows it added. Use `--retrain` when you want to refresh the fare model, then rerun both policy evaluations. The archive migration keeps a pre–seat-factor CSV copy. SQLite stores scenario estimates in `scenario_openings` and keeps the prior load, recommendation and decision rows. `scripts\start_all.bat` builds missing scenario studies and uses the existing rule-based fallback if training is unavailable.
+The dashboard checks for new or changed workbooks and CSVs in both raw folders. **Reload data** in the sidebar or **Model & Data** imports pending files, shows the added row count, and trains the fare model if it differs from the updated archive. Matching files and model artifacts are reused. **Fresh** means the inputs have been processed and the model matches the archive. Run the policy evaluations separately to refresh their results. The archive migration keeps a pre–seat-factor CSV copy. SQLite stores scenario estimates in `scenario_openings` and keeps the prior load, recommendation and decision rows. `scripts\start_all.bat` builds missing scenario studies and uses the existing rule-based fallback if training is unavailable.
 
 ## Earlier Airlinify demos
 

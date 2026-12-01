@@ -18,6 +18,25 @@ RAW_COLUMNS = [
     "departure_dt", "fare_class", "tier_name", "price_pkr", *RAW_LOAD_COLUMNS,
 ]
 CSV_REQUIRED = {"scrape_ts", "origin", "destination", "airline", "flight_code", "departure_dt"}
+INTAKE_SUFFIXES = {".xlsx", ".csv"}
+
+
+def _intake_files(raw_dir: Path) -> list[Path]:
+    return sorted(p for folder in (raw_dir, raw_dir / "scrapes") for p in folder.glob("*") if p.is_file())
+
+
+def raw_file_inventory(raw_dir: Path) -> dict[str, list[int]]:
+    """Fingerprint workbook and scraper inputs without reading their contents."""
+    inventory = {}
+    for path in _intake_files(raw_dir):
+        if path.suffix.lower() not in INTAKE_SUFFIXES or path.name.startswith("~$"):
+            continue
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        inventory[path.relative_to(raw_dir).as_posix()] = [stat.st_mtime_ns, stat.st_size]
+    return inventory
 
 
 def _timestamp(header: object) -> datetime | None:
@@ -117,13 +136,12 @@ def load_sources(raw_dir: Path, domestic_airlines: list[str]) -> tuple[pd.DataFr
         frames.append(fares)
         sources.append({"file": name, "rows": len(raw), "after_departure": late, "status": "Read"})
 
-    candidates = [p for folder in (raw_dir, raw_dir / "scrapes") for p in folder.glob("*") if p.is_file()]
-    for path in sorted(candidates):
+    for path in _intake_files(raw_dir):
         name = path.relative_to(raw_dir).as_posix()
         if path.name.startswith("~$"):
             sources.append({"file": name, "status": "Skipped", "reason": "temporary Office file"})
             continue
-        if path.suffix.lower() not in {".xlsx", ".csv"}:
+        if path.suffix.lower() not in INTAKE_SUFFIXES:
             sources.append({"file": name, "status": "Skipped", "reason": "unsupported file type"})
             continue
         try:

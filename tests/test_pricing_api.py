@@ -11,6 +11,7 @@ from sklearn.dummy import DummyRegressor
 
 from src.pricing.api.main import create_app
 from src.pricing.config import load_config
+from src.pricing.data.clean import data_summary, read_fares
 from src.pricing.data.features import LONG_COLUMNS
 from src.pricing.data.loads import LOAD_COLUMNS
 from src.pricing.rl.policy import COMPARISON_POLICIES, STUDY_VERSION, study_settings_hash
@@ -47,6 +48,59 @@ def test_refresh_endpoint_imports_new_raw_files_and_updates_cached_views(tmp_pat
         assert fares_path.read_bytes() == archive
         assert "scrapes/followup.csv" in quality_path.read_text(encoding="utf-8")
         assert not model_path.exists()
+
+
+def test_reload_marks_raw_changes_then_trains_only_for_a_new_archive(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    (raw / "scrapes").mkdir(parents=True)
+    archive = tmp_path / "fares.csv"
+    model = tmp_path / "fare_model.joblib"
+    training_runs = []
+    training_fails = False
+
+    def train(data_path, *, model_path, **kwargs):
+        digest = data_summary(read_fares(data_path), data_path)["data_hash"]
+        training_runs.append(digest)
+        if training_fails:
+            raise ValueError("Insufficient holdout observations")
+        joblib.dump({"metadata": {"data_hash": digest, "model_version": digest[:12]}}, model_path)
+
+    monkeypatch.setattr("src.pricing.api.main.train_fare_model", train)
+    row = {
+        "origin": "ISB", "destination": "KHI", "airline": "PIA", "flight_code": "PK-301", "departure_dt": "2026-12-05T19:00:00",
+        "baggage": "nil", "price": 30_000, "scrape_ts": "2026-11-26T12:00:00",
+    }
+    pd.DataFrame([row]).to_csv(raw / "start.csv", index=False)
+    app = create_app(fares_path=archive, model_path=model, audit_path=tmp_path / "audit.sqlite3", raw_dir=raw,
+                     quality_report_path=tmp_path / "quality.md")
+    with TestClient(app) as client:
+        endpoint = "/refresh-data?retrain=true"
+        assert client.post(endpoint).json()["model_retrained"]
+        assert client.get("/data-info").json()["pending_raw_files"] == []
+        assert len(training_runs) == 1
+
+        (raw / "~$ignored.xlsx").touch()
+        followup = pd.DataFrame([{**row, "scrape_ts": "2026-11-27T12:00:00"}])
+        followup.to_csv(raw / "scrapes/followup.csv", index=False)
+        assert client.get("/data-info").json()["pending_raw_files"] == ["scrapes/followup.csv"]
+        refreshed = client.post(endpoint).json()
+        assert refreshed["model_retrained"] and refreshed["new_rows"] == 1
+        fresh = client.get("/data-info").json()
+        assert fresh["pending_raw_files"] == [] and fresh["model_stale"] is False
+        assert client.post(endpoint).json()["last_refreshed"] == fresh["last_refreshed"]
+        assert len(training_runs) == 2
+
+        followup.to_csv(raw / "scrapes/duplicate.csv", index=False)
+        assert client.post(endpoint).json()["model_retrained"] is False
+        assert client.get("/data-info").json()["pending_raw_files"] == []
+        assert len(training_runs) == 2
+
+        training_fails = True
+        pd.DataFrame([{**row, "scrape_ts": "2026-11-28T12:00:00"}]).to_csv(raw / "scrapes/followup.csv", index=False)
+        failed = client.post(endpoint).json()
+        assert failed["new_rows"] == 1 and failed["training_error"] == "Insufficient holdout observations"
+        assert client.get("/data-info").json()["model_stale"] is True
+        assert client.get("/data-info").json()["pending_raw_files"] == []
 
 
 def test_client_day_can_be_reviewed_and_audited(tmp_path):

@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
 
 import joblib
@@ -20,8 +21,9 @@ from src.pricing.audit.log import AUDIT_PATH, bulk_accept, initialize, list_deci
 from src.pricing.config import CONFIG_PATH, load_config
 from src.pricing.data.clean import LONG_PATH, QUALITY_PATH, RAW_DIR, data_summary, read_fares, run_pipeline
 from src.pricing.data.features import pakistan_datetime
+from src.pricing.data.load import raw_file_inventory
 from src.pricing.data.loads import LoadObservation, REAL_SOURCES, load_rows
-from src.pricing.models.fare_model import MODEL_PATH
+from src.pricing.models.fare_model import MODEL_PATH, REPORT_PATH, train_fare_model
 from src.pricing.recommend.behaviour import behaviour_grid
 from src.pricing.recommend.service import (
     DEFAULT_POLICY, MARKET_FIELDS, NoMarketData, competitor_series, day_prices, latest_options, prepare_quote, recommend_flight, representative_fares,
@@ -54,6 +56,7 @@ def create_app(
     """Create a single-client app using local data, model, and audit paths."""
     settings = load_config(config_path)
     sim = demand_profile(settings)
+    refresh_lock = Lock()
 
     @asynccontextmanager
     async def lifespan(api: FastAPI):
@@ -99,6 +102,16 @@ def create_app(
         cached_fares.cache_clear()
         cached_data_info.cache_clear()
 
+    def refresh_marker() -> dict:
+        try:
+            return json.loads(fares_path.with_suffix(".refresh.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def pending_raw_files(marker: dict) -> list[str]:
+        imported = marker.get("raw_inventory", {})
+        return [name for name, version in raw_file_inventory(raw_dir).items() if imported.get(name) != version]
+
     def policies(model: dict, scenario: SimulationScenario):
         """Resolve the current experiment, fallback rule and verified learned table once per request."""
         try:
@@ -117,12 +130,11 @@ def create_app(
         try:
             stat = fares_path.stat()
             summary = cached_data_info(stat.st_mtime_ns)
-            marker_path = fares_path.with_suffix(".refresh.json")
+            marker = refresh_marker()
             last_refreshed = datetime.fromtimestamp(stat.st_mtime, UTC).isoformat()
-            if marker_path.is_file():
-                marker = json.loads(marker_path.read_text(encoding="utf-8"))
-                if marker.get("data_hash") == summary["data_hash"]:
-                    last_refreshed = marker["last_refreshed"]
+            if marker.get("data_hash") == summary["data_hash"]:
+                last_refreshed = marker.get("last_refreshed", last_refreshed)
+            pending = pending_raw_files(marker)
         except (OSError, KeyError, ValueError) as error:
             raise HTTPException(503, "Fare data unavailable. Run python scripts/refresh_data.py.") from error
         try:
@@ -139,22 +151,46 @@ def create_app(
             **summary, "last_refreshed": last_refreshed,
             "model_version": metadata.get("model_version"),
             "model_stale": metadata.get("data_hash") != summary["data_hash"],
+            "pending_raw_files": pending,
             "policy_version": policy_version,
             "load_version": manual_load_version(audit_path),
             "simulation_scenario": simulation_scenario,
         }
 
     @api.post("/refresh-data")
-    def refresh_data():
-        """Import local raw files and report what changed in the processed archive."""
-        try:
-            fares = run_pipeline(raw_dir, fares_path, quality_report_path, config_path)
-        except OSError as error:
-            raise HTTPException(503, "Could not refresh the fare archive. Close any open processed fare files and retry.") from error
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from error
-        clear_fare_cache()
-        return fares.attrs["refresh"]
+    def refresh_data(retrain: bool = False):
+        """Import changed raw files and optionally train a model for the current archive."""
+        with refresh_lock:
+            try:
+                marker = refresh_marker()
+                if not fares_path.is_file() or "raw_inventory" not in marker or pending_raw_files(marker):
+                    fares = run_pipeline(raw_dir, fares_path, quality_report_path, config_path)
+                    summary = fares.attrs["refresh"]
+                    clear_fare_cache()
+                else:
+                    summary = {**marker, **cached_data_info(fares_path.stat().st_mtime_ns), "new_rows": 0, "enriched_load_rows": 0}
+            except OSError as error:
+                raise HTTPException(503, "Could not refresh the fare archive. Close any open processed fare files and retry.") from error
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+            trained = False
+            training_error = None
+            if retrain:
+                try:
+                    model_hash = read_model()["metadata"].get("data_hash")
+                except HTTPException:
+                    model_hash = None
+                if model_hash != summary["data_hash"]:
+                    try:
+                        train_fare_model(fares_path, config_path=config_path, audit_path=audit_path, model_path=model_path,
+                                         report_path=quality_report_path.with_name(REPORT_PATH.name))
+                    except (OSError, ValueError) as error:
+                        training_error = str(error)
+                    else:
+                        cached_model.cache_clear()
+                        trained = True
+            return {**summary, "model_retrained": trained, "training_error": training_error}
 
     @api.get("/health")
     def health(request: Request):

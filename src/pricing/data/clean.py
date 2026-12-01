@@ -12,7 +12,7 @@ from filelock import FileLock
 
 from src.pricing.config import CONFIG_PATH, load_config
 from src.pricing.data.features import LONG_COLUMNS, OBSERVATION_KEY
-from src.pricing.data.load import load_sources
+from src.pricing.data.load import load_sources, raw_file_inventory
 from src.pricing.data.loads import LOAD_COLUMNS, REAL_SOURCES, coerce_load_types
 
 RAW_DIR = Path("data/raw")
@@ -114,7 +114,9 @@ def run_pipeline(
 ) -> pd.DataFrame:
     """Normalize, append, and report observations from both approved formats."""
     settings = load_config(config_path)
+    inventory = raw_file_inventory(raw_dir)
     incoming, sources = load_sources(raw_dir, settings.domestic_airlines)
+    read_files = {source["file"].split(" / ", maxsplit=1)[0] for source in sources if source["status"] == "Read"}
     late = sum(source.get("after_departure", 0) for source in sources)
     output.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(f"{output}.lock"):
@@ -137,7 +139,8 @@ def run_pipeline(
             _write_text(output, fares.to_csv(index=False, date_format="%Y-%m-%dT%H:%M:%S.%f"))
         _write_text(report, _quality_report(fares, sources, late, duplicates, conflicts))
         summary = {**data_summary(fares, output), "last_refreshed": datetime.now(UTC).isoformat(),
-                   "new_rows": len(fares) - len(existing), "enriched_load_rows": enriched, "sources": sources}
+                   "new_rows": len(fares) - len(existing), "enriched_load_rows": enriched, "sources": sources,
+                   "raw_inventory": {name: version for name, version in inventory.items() if name in read_files}}
         _write_text(output.with_suffix(".refresh.json"), json.dumps(summary, indent=2))
         fares.attrs["refresh"] = summary
     return fares[LONG_COLUMNS]

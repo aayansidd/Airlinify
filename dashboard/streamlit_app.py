@@ -157,6 +157,25 @@ def request_data_reload() -> None:
     st.session_state.reload_data = True
 
 
+def model_freshness(info: dict) -> str:
+    """Describe whether the raw inputs and the trained model are up to date."""
+    if info["pending_raw_files"] or (info["model_version"] and info["model_stale"]):
+        return "Needs retraining"
+    return "Fresh" if info["model_version"] else "Unavailable"
+
+
+@st.fragment(run_every="5s")
+def watch_data_freshness(info: dict, scenario_params: dict) -> None:
+    """Refresh the workspace if local files or the served model change."""
+    try:
+        current = api("/data-info", scenario_params, timeout=5)
+    except ApiError:
+        return
+    fields = ("pending_raw_files", "data_hash", "model_version", "model_stale", "last_refreshed", "policy_version")
+    if any(current[field] != info[field] for field in fields):
+        st.rerun()
+
+
 def render_table(rows: list[dict], labels: pd.DataFrame, name: str, client: str) -> None:
     """Link native Streamlit row selection across both pricing tables."""
     if not rows:
@@ -737,14 +756,14 @@ def model_panel(info: dict, metadata: dict, revision: str) -> None:
     st.subheader("Fare model and data", help="The fare model estimates listed prices. The selected policy uses those estimates and public fares to advise on a quote.")
     with st.container(border=True):
         a, b, c = st.columns(3)
-        a.metric("Model freshness", "Needs retraining" if info["model_stale"] else "Current" if info["model_version"] else "Unavailable",
-                 help="Current means the model was trained on the processed archive's data fingerprint.")
+        a.metric("Model freshness", model_freshness(info),
+                 help="Fresh means the raw inputs have been processed and the model matches the fare archive.")
         b.metric("Advisory policy", policy_label(metadata.get("current_policy", "")),
                  help="Policy used to suggest today's price. Open Simulation to see how it was selected.")
         c.metric("Scrape coverage", f"{info['scrape_days']} days", help="Distinct dates on which public fares were observed.")
         st.caption(f"Model version · {info['model_version'] or 'Unavailable'}")
         st.button("Reload data", key="model_reload", on_click=request_data_reload,
-                  help="Import workbooks and CSV files from data/raw and refresh the fare views.")
+                  help="Import raw files and retrain the fare model if the archive has changed.")
         st.caption(f"{info['rows']:,} processed observations · Refreshed {info['last_refreshed'][:16].replace('T', ' ')} UTC")
     st.caption("The model sees public listed fares. Lead time, calendar date, and scrape coverage remain intertwined.")
     st.subheader("Fare prediction accuracy", help="These errors compare estimated prices with public listings reserved for testing. Smaller errors are better.")
@@ -816,18 +835,21 @@ def main() -> None:
     scenario = st.session_state.active_scenario
     scenario_params = {"simulation_scenario": scenario}
     st.sidebar.button("Reload data", key="sidebar_reload", on_click=request_data_reload,
-                      help="Import workbooks and CSV files from data/raw and refresh the fare views.")
+                      help="Import raw files and retrain the fare model if the archive has changed.")
     reload = st.session_state.pop("reload_data", False)
     if reload:
         try:
-            with st.spinner("Importing raw fare files…"):
-                refreshed = api("/refresh-data", body={}, timeout=120)
+            with st.spinner("Checking raw files and updating the fare model…"):
+                refreshed = api("/refresh-data", params={"retrain": "true"}, body={}, timeout=180)
         except ApiError as error:
             st.error(f"Data reload failed. {error}")
         else:
             read_cached.clear()
             advice_for_day.clear()
-            st.toast(f"{refreshed['new_rows']:,} new observations added · {refreshed['rows']:,} total.")
+            model_message = " Fare model refreshed." if refreshed["model_retrained"] else ""
+            st.toast(f"{refreshed['new_rows']:,} new observations added · {refreshed['rows']:,} total.{model_message}")
+            if refreshed["training_error"]:
+                st.warning(f"Fare data is available. Model retraining failed. {refreshed['training_error']}")
             for source in refreshed["sources"]:
                 if source["status"] == "Skipped" and source["reason"] not in {"unsupported file type", "temporary Office file"}:
                     st.warning(f"Skipped {source['file']} ({source['reason']}).")
@@ -838,14 +860,15 @@ def main() -> None:
     except ApiError as error:
         st.error(str(error))
         st.stop()
+    watch_data_freshness(info, scenario_params)
     st.sidebar.caption(f"Data last refreshed · {info['last_refreshed'][:16].replace('T', ' ')} UTC")
     st.sidebar.metric("Scrape days", info["scrape_days"], help="Number of distinct dates with observed scrape timestamps.")
     st.sidebar.metric("Rows", f"{info['rows']:,}", help="Processed observations, including missing listed prices.")
-    if info["model_stale"]:
-        st.sidebar.warning("The fare model is out of date.")
-    with st.sidebar.expander("Retrain the fare model"):
-        st.caption("Reload data imports raw files. Run this command when you want to retrain the fare model.")
-        st.code(r".venv\Scripts\python.exe scripts\refresh_data.py --retrain", language=None)
+    st.sidebar.metric("Model freshness", model_freshness(info), help="Reload data imports raw files and updates the fare model when needed.")
+    if info["pending_raw_files"]:
+        st.sidebar.warning(f"Raw files waiting to import · {', '.join(info['pending_raw_files'])}")
+    elif info["model_stale"]:
+        st.sidebar.caption("Reload data will train the model on the imported archive.")
 
     client = catalog["client_airline"]
     with st.container(key="workspace_header"):

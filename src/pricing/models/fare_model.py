@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import joblib
 import numpy as np
 import pandas as pd
+from filelock import FileLock
 from lightgbm import LGBMRegressor
 from matplotlib.figure import Figure
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
@@ -17,7 +18,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
 from src.pricing.data.clean import LONG_PATH, data_summary, read_fares
-from src.pricing.config import load_config
+from src.pricing.config import CONFIG_PATH, load_config
 from src.pricing.audit.log import AUDIT_PATH
 from src.pricing.models.load_features import MATCHED_LOAD, REAL_FEATURE, attach_real_loads, load_feature_gate
 
@@ -183,12 +184,16 @@ def _importance(estimator, test: pd.DataFrame, use_load: bool = False) -> Figure
     return figure
 
 
-def train_fare_model(data_path: Path = LONG_PATH) -> dict:
+def train_fare_model(
+    data_path: Path = LONG_PATH, *, config_path: Path = CONFIG_PATH, audit_path: Path = AUDIT_PATH,
+    model_path: Path = MODEL_PATH, report_path: Path = REPORT_PATH,
+) -> dict:
     """Train both baselines and LightGBM and persist the model and holdout report."""
-    config = load_config()
-    fares = read_fares(data_path)
-    provenance = data_summary(fares, data_path)
-    fares = attach_real_loads(fares, config, AUDIT_PATH)
+    config = load_config(config_path)
+    with FileLock(f"{data_path}.lock"):
+        fares = read_fares(data_path)
+        provenance = data_summary(fares, data_path)
+    fares = attach_real_loads(fares, config, audit_path)
     fares = fares.loc[fares["is_domestic_direct"] & fares[TARGET].gt(0) & fares["fare_class"].ne("unknown")]
     train, test, split = forward_split(fares)
     use_load, real_snapshots, reason = load_feature_gate(train, config)
@@ -215,15 +220,16 @@ def train_fare_model(data_path: Path = LONG_PATH) -> dict:
         "train_airlines": sorted(train["airline"].unique().tolist()),
     }
     figure = _importance(estimator, test, use_load)
-    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=MODEL_PATH.parent) as stage:
+    plot_path = report_path.with_name(PLOT_PATH.name)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=model_path.parent) as stage:
         staged = Path(stage)
-        joblib.dump({"estimator": estimator, "metadata": metadata}, staged / MODEL_PATH.name)
+        joblib.dump({"estimator": estimator, "metadata": metadata}, staged / model_path.name)
         (staged / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-        (staged / REPORT_PATH.name).write_text(_report(metadata), encoding="utf-8")
-        figure.savefig(staged / PLOT_PATH.name, dpi=150)
-        for output in (MODEL_PATH.with_name("metadata.json"), REPORT_PATH, PLOT_PATH, MODEL_PATH):
+        (staged / report_path.name).write_text(_report(metadata), encoding="utf-8")
+        figure.savefig(staged / plot_path.name, dpi=150)
+        for output in (model_path.with_name("metadata.json"), report_path, plot_path, model_path):
             (staged / output.name).replace(output)
     return metadata
 
