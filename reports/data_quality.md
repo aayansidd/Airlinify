@@ -3,7 +3,7 @@
 - 89,740 retained observations across 987 flights.
 - 55,279 missing prices (61.60%).
 - 18,610 post-departure observations excluded.
-- 63,990 repeated incoming observation rows skipped.
+- 117,604 repeated incoming observation rows skipped.
 - 0 observation keys with disagreeing listed prices. The first retained row takes precedence.
 - 0 distinct real load observations.
 - 0 rows with weak scraper inventory hints.
@@ -21,6 +21,7 @@ Prices are public listings and the sample values have yet to be verified against
 | 3 times.xlsx / Sastaticket Data | Read | 8,316 |  |
 | 4th file.xlsx / Sastaticket Data | Read | 30,528 |  |
 | final.xlsx / Sastaticket Data | Read | 97,370 |  |
+| README.md | Skipped | 0 | unsupported file type |
 | scrapes/.gitkeep | Skipped | 0 | unsupported file type |
 
 ## Flagged fares

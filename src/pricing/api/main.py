@@ -1,6 +1,7 @@
 """Serve the v2 analyst dashboard and public-fare advice on localhost."""
 
 import json
+import os
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -157,6 +158,7 @@ def create_app(
             "policy_version": policy_version,
             "policy_study_current": policy_current,
             "load_version": manual_load_version(audit_path),
+            "demo_mode": Path(audit_path).resolve() != Path(AUDIT_PATH).resolve(),
             "simulation_scenario": simulation_scenario,
         }
 
@@ -471,4 +473,5 @@ def create_app(
     return api
 
 
-app = create_app()
+# AIRLINIFY_AUDIT_PATH points the API at a separate audit database (used by demo mode).
+app = create_app(audit_path=Path(os.environ.get("AIRLINIFY_AUDIT_PATH", AUDIT_PATH)))

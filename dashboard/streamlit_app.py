@@ -1010,6 +1010,8 @@ def main() -> None:
         st.stop()
     watch_data_freshness(info, scenario_params)
     st.sidebar.caption(f"Data last refreshed · {info['last_refreshed'][:16].replace('T', ' ')} UTC")
+    if info.get("demo_mode"):
+        st.sidebar.caption("Demo database in use. Decisions are not saved to the real audit log.")
     st.sidebar.metric("Scrape days", info["scrape_days"], help="Number of distinct dates with observed scrape timestamps.")
     st.sidebar.metric("Rows", f"{info['rows']:,}", help="Processed observations, including missing listed prices.")
     st.sidebar.metric("Model freshness", model_freshness(info), help="Reload data imports raw files and updates the fare model when needed.")
