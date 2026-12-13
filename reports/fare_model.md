@@ -1,12 +1,12 @@
 # Fare model evaluation
 
-Model version `fare-v2-f702b73c0ee7-20d-baseline` predicts the log of listed domestic fares and converts back to PKR.
+Model version `fare-v2-7b8d493d556f-20d-baseline` predicts the log of listed domestic fares and converts back to PKR.
 Departure holdout starts 2027-01-05. Scrape holdout starts 2026-12-12.
 Training uses 25,820 fares from 663 flights. The holdout uses 1,749 fares from 108 flights. Separate departure and scrape windows leave 6,302 observations outside both partitions.
 
 Lowest overall holdout MAE was **Airline A- baggage A- lead-time median** at PKR 2,685.69.
 **Served fare model (guardrails, recommender and simulator): Airline A- baggage A- lead-time median.** It is the candidate with the lowest overall holdout MAE. LightGBM is trained and reported but is served only if it wins. The feature-importance plot describes LightGBM.
-Real seat-factor feature: **use_load_in_fare_model is false**. 1 distinct real training snapshots were available against a minimum of 200. Only DCS and manual readings known by each fare scrape are eligible. A count needs reported or configured capacity. Simulated readings and scraper hints are excluded.
+Real seat-factor feature: **use_load_in_fare_model is false**. 0 distinct real training snapshots were available against a minimum of 200. Only DCS and manual readings known by each fare scrape are eligible. A count needs reported or configured capacity. Simulated readings and scraper hints are excluded.
 
 | Airline | Model | Fares | MAE (PKR) | RMSE (PKR) | MAPE | R² |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -29,6 +29,6 @@ Real seat-factor feature: **use_load_in_fare_model is false**. 1 distinct real t
 | SouthAir | Airline A- baggage A- lead-time median | 3 | 0.00 | 0.00 | 0.00% | 1.000 |
 | SouthAir | LightGBM | 3 | 863.59 | 962.77 | 3.56% | 0.515 |
 
-A single scrape day would confound lead time with departure date completely. The available scrape dates give a limited, observational lead-time signal. Airline and baggage allowance are intertwined. The model estimates listed fares. Domestic airline names are used as a proxy for direct service.
+A single scrape day would confound lead time with departure date completely. The available scrape dates give a limited, observational lead-time signal. Airline and baggage allowance are intertwined. The model estimates listed fares. Domestic airline names are used as a proxy for direct service. The model cannot see demand, seats left or connecting itineraries, and foreign carriers are excluded.
 
 [Feature importance on the holdout](fare_importance.png)

@@ -8,23 +8,23 @@ The expected curve is independent. The existing ±8 percentage-point band is ret
 
 | Simulated scenario | Flights | Ahead | On pace | Behind | Seat-factor rule decreases / holds / increases |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Baseline (default spread) | 168 | 45 (26.8%) | 35 (20.8%) | 88 (52.4%) | 85 / 45 / 38 |
-| High variation | 168 | 46 (27.4%) | 29 (17.3%) | 93 (55.4%) | 86 / 44 / 38 |
-| Stress test | 168 | 44 (26.2%) | 15 (8.9%) | 109 (64.9%) | 89 / 42 / 37 |
+| Baseline (default spread) | 169 | 45 (26.6%) | 35 (20.7%) | 89 (52.7%) | 86 / 45 / 38 |
+| High variation | 169 | 46 (27.2%) | 30 (17.8%) | 93 (55.0%) | 86 / 45 / 38 |
+| Stress test | 169 | 44 (26.0%) | 16 (9.5%) | 109 (64.5%) | 89 / 42 / 38 |
 
 | Simulated scenario | Days out | Flights | Min seat factor | Median | Max |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Baseline (default spread) | 0–<7 | 96 | 0.0% | 41.7% | 100.0% |
+| Baseline (default spread) | 0–<7 | 97 | 0.0% | 42.0% | 100.0% |
 | Baseline (default spread) | 7–<14 | 25 | 13.3% | 60.0% | 100.0% |
 | Baseline (default spread) | 14–<21 | 21 | 6.0% | 38.7% | 84.7% |
 | Baseline (default spread) | 21–<30 | 24 | 4.7% | 24.0% | 58.7% |
 | Baseline (default spread) | 30+ | 2 | 8.0% | 12.7% | 17.3% |
-| High variation | 0–<7 | 96 | 0.0% | 33.7% | 100.0% |
+| High variation | 0–<7 | 97 | 0.0% | 34.0% | 100.0% |
 | High variation | 7–<14 | 25 | 10.0% | 64.7% | 100.0% |
 | High variation | 14–<21 | 21 | 4.7% | 32.7% | 100.0% |
 | High variation | 21–<30 | 24 | 3.3% | 23.7% | 78.0% |
 | High variation | 30+ | 2 | 6.7% | 9.7% | 12.7% |
-| Stress test | 0–<7 | 96 | 0.0% | 24.0% | 100.0% |
+| Stress test | 0–<7 | 97 | 0.0% | 24.0% | 100.0% |
 | Stress test | 7–<14 | 25 | 4.0% | 58.0% | 100.0% |
 | Stress test | 14–<21 | 21 | 1.3% | 22.0% | 100.0% |
 | Stress test | 21–<30 | 24 | 3.3% | 19.3% | 88.7% |
@@ -148,7 +148,7 @@ Opening seats are held fixed within each scenario while future price sensitivity
 | Index to median | 3,339,681 | 31,435 | 993,555 | 150.0 | 100.0% |
 | Match lowest | 3,240,434 | 30,751 | 971,944 | 150.0 | 100.0% |
 | Random control | 3,033,881 | 31,786 | 1,004,654 | 149.1 | 99.4% |
-| Q-learning | 3,009,993 | 29,738 | 939,930 | 150.0 | 100.0% |
+| Q-learning | 3,009,955 | 29,736 | 939,865 | 150.0 | 100.0% |
 | Keep current | 2,988,854 | 29,195 | 922,781 | 150.0 | 100.0% |
 | Fixed multiplier (0.85×) | 2,540,552 | 24,816 | 784,363 | 150.0 | 100.0% |
 
@@ -164,3 +164,27 @@ Opening seats are held fixed within each scenario while future price sensitivity
 | Keep current | 2,988,854 | 29,195 | 922,781 | 150.0 | 100.0% |
 | Random control | 2,881,578 | 29,009 | 916,873 | 146.0 | 97.3% |
 | Fixed multiplier (0.85×) | 2,540,552 | 24,816 | 784,363 | 150.0 | 100.0% |
+
+<!-- demand-sensitivity:start -->
+## Demand-level sensitivity (Simulated, baseline scenario)
+
+Same held-out flights, seeds and 1,000 episodes per level; only `simulator.daily_arrival_rate` is scaled. Mean Simulated revenue in PKR millions, with mean load factor in brackets.
+
+| Policy | Configured demand (x1) | Half the arrival rate (x0.5) | Quarter of the arrival rate (x0.25) |
+| --- | ---: | ---: | ---: |
+| Seat factor | 3.398 (100%) | 2.723 (90%) | 1.437 (63%) |
+| Time-based | 3.295 (100%) | 2.698 (86%) | 1.396 (57%) |
+| Index to median | 3.224 (100%) | 2.738 (89%) | 1.438 (59%) |
+| Match lowest | 3.125 (100%) | 2.749 (91%) | 1.467 (61%) |
+| Keep current | 2.894 (100%) | 2.618 (94%) | 1.492 (65%) |
+| Random control | 2.869 (99%) | 2.458 (89%) | 1.371 (62%) |
+| Q-learning | 2.868 (100%) | 2.602 (93%) | 1.479 (64%) |
+| Flat multiplier (tuned) | 2.604 (100%) | 2.335 (99%) | 1.471 (73%) |
+| **Winner** | **Seat factor** | **Match lowest** | **Keep current** |
+| Seat factor rank (of 8) | 1 | 3 | 6 |
+
+The ranking depends on the assumed demand level; at the configured level nearly every flight sells out, so the policy that charges the most wins; only real load data can choose the right level.
+
+At the configured level a flat 1.25x price chosen in hindsight on the held-out flights earns PKR 3,384,426, a statistical tie with seat factor (difference -13,286, 95% interval -31,987 to 5,414). It uses held-out information, so it is a bound, not a competitor.
+
+<!-- demand-sensitivity:end -->

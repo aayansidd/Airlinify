@@ -191,7 +191,8 @@ def _report(metadata: dict) -> str:
         "", "A single scrape day would confound lead time with departure date completely. "
         "The available scrape dates give a limited, observational lead-time signal. "
         "Airline and baggage allowance are intertwined. The model estimates listed fares. "
-        "Domestic airline names are used as a proxy for direct service.",
+        "Domestic airline names are used as a proxy for direct service. "
+        "The model cannot see demand, seats left or connecting itineraries, and foreign carriers are excluded.",
         "", "[Feature importance on the holdout](fare_importance.png)", "",
     ]
     return "\n".join(lines)

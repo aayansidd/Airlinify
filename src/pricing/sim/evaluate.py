@@ -48,7 +48,9 @@ def _report(result: dict) -> str:
         "Each policy quotes once within the guardrails at the latest eligible public snapshot and holds that price through departure. "
         "The same random draws are shared across policies and sensitivity settings.",
         "",
-        f"The served policy is **{result['winner']}** under the configured simulated demand assumptions.",
+        f"Among these four fixed-quote rules, **{result['winner']}** has the highest Simulated mean revenue under the configured assumptions. "
+        "This is the Phase 5 comparison only. The API serves the policy chosen by the later held-out study "
+        "(seat factor in the baseline scenario); see [seat_factor_variation.md](seat_factor_variation.md).",
         "",
     ]
     for variant in result["variants"]:

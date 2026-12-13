@@ -2,7 +2,7 @@
 
 1,000 seeded **simulated** episodes sampled from 169 eligible PIA flights. Each flight contributes one baggage class, preferring no checked baggage. Each policy quotes once within the guardrails at the latest eligible public snapshot and holds that price through departure. The same random draws are shared across policies and sensitivity settings.
 
-The served policy is **time_based** under the configured simulated demand assumptions.
+Among these four fixed-quote rules, **time_based** has the highest Simulated mean revenue under the configured assumptions. This is the Phase 5 comparison only. The API serves the policy chosen by the later held-out study (seat factor in the baseline scenario); see [seat_factor_variation.md](seat_factor_variation.md).
 
 ## Configured sensitivity
 
