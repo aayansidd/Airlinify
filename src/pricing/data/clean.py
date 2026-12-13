@@ -84,7 +84,7 @@ def _quality_report(fares: pd.DataFrame, sources: list[dict], late: int, duplica
         f"- {len(fares):,} retained observations across {fares['flight_id'].nunique():,} flights.",
         f"- {missing:,} missing prices ({missing / len(fares):.2%}).",
         f"- {late:,} post-departure observations excluded.",
-        f"- {duplicates:,} repeated incoming observation rows skipped.",
+        f"- {duplicates:,} repeated observation rows in the raw files (the same scrape, flight, fare class and tier more than once) kept once.",
         f"- {conflicts:,} observation keys with disagreeing listed prices. The first retained row takes precedence.",
         f"- {len(fares.loc[fares['load_source'].isin(REAL_SOURCES), ['origin', 'destination', 'flight_id', 'load_asof_ts']].drop_duplicates()):,} distinct real load observations.",
         f"- {fares['scraper_seats_left'].notna().sum():,} rows with weak scraper inventory hints.",
@@ -101,7 +101,7 @@ def _quality_report(fares: pd.DataFrame, sources: list[dict], late: int, duplica
         "| Airline | Flight ID | Fare class | Scrape time (PKT) | PKR |",
         "| --- | --- | --- | --- | ---: |",
     ]
-    for row in flagged.itertuples():
+    for row in flagged.sort_values(["airline", "flight_id", "fare_class", "scrape_ts", "price_pkr"]).itertuples():
         lines.append(f"| {row.airline} | {row.flight_id} | {row.fare_class} | {row.scrape_ts} | {row.price_pkr:,.2f} |")
     return "\n".join(lines) + "\n"
 
@@ -137,7 +137,9 @@ def run_pipeline(
                 copyfile(output, backup)
         if migrate or enriched or len(fares) > len(existing):
             _write_text(output, fares.to_csv(index=False, date_format="%Y-%m-%dT%H:%M:%S.%f"))
-        _write_text(report, _quality_report(fares, sources, late, duplicates, conflicts))
+        # Count repeats within the raw files only, so the report does not depend on how many times they were loaded.
+        raw_repeats = int(incoming.duplicated(ROUTE_KEY).sum())
+        _write_text(report, _quality_report(fares, sources, late, raw_repeats, conflicts))
         summary = {**data_summary(fares, output), "last_refreshed": datetime.now(UTC).isoformat(),
                    "new_rows": len(fares) - len(existing), "enriched_load_rows": enriched, "sources": sources,
                    "raw_inventory": {name: version for name, version in inventory.items() if name in read_files}}
