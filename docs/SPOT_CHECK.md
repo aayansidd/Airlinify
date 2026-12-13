@@ -22,7 +22,7 @@ The columns are date, departure time, airline, flight code, baggage, tier name, 
 
 ## How to summarise
 
-- **Match rate** = rows marked `yes` / rows marked `yes` or `no`. For example, "17 of 19 checked fares matched within 2% (89%); 1 flight no longer listed".
+- **Match rate** = rows marked `yes` / rows marked `yes` or `no`. Write it as "X of Y checked fares matched within 2% (Z%); N flights no longer listed".
 - Report the checked count, the match rate, how many were not listed, and the largest difference in PKR.
 - A `no` is not necessarily a scraper error, because the listing may have changed since the scrape. If several `no` rows share an airline or tier, check the workbook cell for that row to rule out a parsing problem.
 - Put the summary line in the README "Analysis" section and in [LIMITATIONS.md](LIMITATIONS.md), item 9, replacing the placeholder.
