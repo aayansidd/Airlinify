@@ -1,4 +1,4 @@
-"""Train the client agent and compare fixed policies on held-out simulated flights."""
+﻿"""Train the client agent and compare fixed policies on held-out simulated flights."""
 
 import hashlib
 import json
@@ -12,11 +12,9 @@ import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 
-from src.pricing.audit.loads import as_observation, saved_loads
-from src.pricing.audit.log import AUDIT_PATH
 from src.pricing.config import PricingConfig, load_config
 from src.pricing.data.clean import LONG_PATH, _write_text, data_summary, read_fares
-from src.pricing.data.loads import LoadObservation, load_rows
+from src.pricing.data.loads import load_rows
 from src.pricing.models.fare_model import MODEL_PATH
 from src.pricing.recommend.baselines import baseline_prices
 from src.pricing.recommend.seat_factor import complete_load, demand_profile, expected_factor, pace_class, seat_factor_price, select_real, simulated_opening
@@ -173,7 +171,7 @@ def _distribution(quotes: list[FareQuote], openings: dict, config: PricingConfig
     for low, high in ((0, 7), (7, 14), (14, 21), (21, 30), (30, np.inf)):
         values = [factor for quote, factor in samples if low <= quote.days < high]
         if values:
-            buckets.append({"label": f"{low}–<{high}" if high < np.inf else "30+", "flights": len(values),
+            buckets.append({"label": f"{low}â€“<{high}" if high < np.inf else "30+", "flights": len(values),
                             "min": min(values), "median": float(np.median(values)), "max": max(values)})
     return {"flights": len(samples), "paces": {name: paces.count(name) for name in ("ahead", "on_pace", "behind")}, "buckets": buckets,
             "seat_factor_actions": {name: actions.count(name) for name in ("decrease", "hold", "increase")}}
@@ -188,18 +186,18 @@ def _report(studies: dict, config: PricingConfig) -> str:
     held = baseline["partitions"]["heldout"]
     lines = [
         f"# {config.client_airline} seat-factor variation", "",
-        f"**Default advisory policy · {POLICY_LABELS[_served(baseline)]}.** The results come from {baseline['heldout_episodes']:,} matched Simulated runs per condition "
+        f"**Default advisory policy Â· {POLICY_LABELS[_served(baseline)]}.** The results come from {baseline['heldout_episodes']:,} matched Simulated runs per condition "
         f"on {held['flights']} held-out flights departing {held['start']} to {held['end']}.", "",
         "Opening bookings use a seeded flight effect, weekend and configured peak effects, correlated daily shocks and a logistic response to fare divided by market reference. "
         f"The representative listed fare and market median at the first quote stand in for the unavailable earlier price path. The run used {len(config.seat_factor.opening_demand.peak_dates)} configured peak dates. "
         "Price premiums can depress occupancy even close to departure. These mixes are hypothetical.", "",
-        f"The expected curve is independent. The existing ±{100 * config.seat_factor.pace_threshold:g} percentage-point band is retained because the baseline replay produces all three pace classes.", "",
+        f"The expected curve is independent. The existing Â±{100 * config.seat_factor.pace_threshold:g} percentage-point band is retained because the baseline replay produces all three pace classes.", "",
         "| Simulated scenario | Flights | Ahead | On pace | Behind | Seat-factor rule decreases / holds / increases |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for scenario, study in studies.items():
         summary = study["opening_distribution"]
-        counts = [f"{count} ({count / summary['flights']:.1%})" if summary["flights"] else "—" for count in summary["paces"].values()]
+        counts = [f"{count} ({count / summary['flights']:.1%})" if summary["flights"] else "â€”" for count in summary["paces"].values()]
         actions = " / ".join(map(str, summary["seat_factor_actions"].values()))
         lines.append(f"| {SCENARIO_LABELS[scenario]} | {summary['flights']} | {' | '.join(counts)} | {actions} |")
     lines += ["", "| Simulated scenario | Days out | Flights | Min seat factor | Median | Max |", "| --- | --- | ---: | ---: | ---: | ---: |"]
@@ -219,17 +217,17 @@ def _report(studies: dict, config: PricingConfig) -> str:
         "Timely DCS or Manual readings take priority. The flat multiplier is retuned on separate flights within each scenario. "
         "Q-learning has seat factor and pace in its state and was retrained for each scenario. It serves only if it beats all comparators at all three sensitivities. "
         "Random is a control. Guardrails apply throughout. Revenue counts simulated receipts on new bookings before expenses.", "",
-        "[Simulated policy plot](seat_factor_variation.png) · [Behaviour test](recommendation_behaviour.md)", "",
+        "[Simulated policy plot](seat_factor_variation.png) Â· [Behaviour test](recommendation_behaviour.md)", "",
     ]
     for scenario, study in studies.items():
         for variant in study["variants"]:
-            lines += [f"### {SCENARIO_LABELS[scenario]} · {variant['label']}", "",
+            lines += [f"### {SCENARIO_LABELS[scenario]} Â· {variant['label']}", "",
                       "| Policy | Mean Simulated revenue (PKR) | Standard error (PKR) | Simulated revenue SD | Mean Simulated seats at departure | Mean Simulated seat factor |",
                       "| --- | ---: | ---: | ---: | ---: | ---: |"]
             for row in sorted(variant["policies"], key=lambda item: -item["mean_revenue"]):
                 policy = POLICY_LABELS[row["policy"]]
                 if row["policy"] == "fixed_multiplier":
-                    policy += f" ({study['fixed_multiplier']:.2f}×)"
+                    policy += f" ({study['fixed_multiplier']:.2f}Ã—)"
                 lines.append(f"| {policy} | {row['mean_revenue']:,.0f} | {row['se_revenue']:,.0f} | {row['std_revenue']:,.0f} | {row['mean_seats']:.1f} | {row['mean_load_factor']:.1%} |")
             lines.append("")
     return "\n".join(lines)
@@ -301,16 +299,17 @@ def train_and_evaluate() -> dict:
 
 def evaluation_openings(quotes: list[FareQuote], config: PricingConfig, sim: SimulatorSettings, fares: pd.DataFrame,
                         scenario: SimulationScenario = DEFAULT_SCENARIO) -> tuple[dict, list[dict]]:
-    """Resolve only readings available by each historical quote, with no future information."""
+    """Resolve only readings available by each historical quote, with no future information.
+
+    Uses DCS readings in the committed raw data, else the seeded Simulated opening. It never reads
+    the audit database, so the study depends only on raw data, config and seeds.
+    """
     groups = fares.loc[fares["airline"].eq(config.client_airline)].groupby(["origin", "destination", "flight_id"])
-    saved: dict[tuple[str, str], list[LoadObservation]] = {}
-    for item in saved_loads(AUDIT_PATH):
-        saved.setdefault((item["route"], item["flight_id"]), []).append(as_observation(item))
     openings, unknown_capacity = {}, []
     for quote in quotes:
         key = quote.route, quote.identity
         group = groups.get_group((*quote.route.split("-"), quote.identity))
-        records = [*load_rows(group, before=quote.as_of), *(x for x in saved.get(key, []) if x.load_asof_ts <= quote.as_of)]
+        records = list(load_rows(group, before=quote.as_of))
         capacity = sim.seats(config.client_airline, quote.identity, quote.route)
         real = select_real(records, capacity)
         openings[key] = complete_load(real, capacity) if real else simulated_opening(quote, capacity, config, sim, scenario)

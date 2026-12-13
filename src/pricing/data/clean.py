@@ -148,8 +148,10 @@ def run_pipeline(
 
 def data_summary(fares: pd.DataFrame, path: Path = LONG_PATH) -> dict:
     """Describe the persisted snapshots and the fingerprint used for model freshness."""
-    with path.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    # Hash the header plus the sorted data lines, so the fingerprint depends on the rows and not on
+    # the order they were appended in (an incremental archive and a fresh rebuild hash the same).
+    header, *lines = path.read_bytes().replace(b"\r\n", b"\n").rstrip(b"\n").split(b"\n")
+    digest = hashlib.sha256(b"\n".join([header, *sorted(lines)])).hexdigest()
     return {
         "data_hash": digest,
         "rows": len(fares),

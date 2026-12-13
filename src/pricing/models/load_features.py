@@ -16,15 +16,19 @@ MATCHED_LOAD = "matched_load_asof_ts"
 FLIGHT_KEY = ["origin", "destination", "flight_id"]
 
 
-def attach_real_loads(fares: pd.DataFrame, config: PricingConfig, audit_path: Path) -> pd.DataFrame:
-    """Match each fare only to a DCS or manual reading observed by that scrape."""
+def attach_real_loads(fares: pd.DataFrame, config: PricingConfig, audit_path: Path | None) -> pd.DataFrame:
+    """Match each fare only to a DCS or manual reading observed by that scrape.
+
+    With audit_path None, only readings in the committed raw data are used, so the result
+    does not depend on analyst entries in a local audit database.
+    """
     result = fares.copy()
     result[REAL_FEATURE] = np.nan
     result[MATCHED_LOAD] = pd.NaT
     sim = demand_profile(config)
     own = result.loc[result["airline"].eq(config.client_airline)]
     manual = defaultdict(list)
-    for entry in saved_loads(audit_path):
+    for entry in saved_loads(audit_path) if audit_path is not None else []:
         origin, destination = entry["route"].split("-")
         manual[origin, destination, entry["flight_id"]].append(as_observation(entry))
     if not manual and not own["load_source"].isin(REAL_SOURCES).any():

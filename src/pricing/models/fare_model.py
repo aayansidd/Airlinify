@@ -221,7 +221,9 @@ def train_fare_model(
     with FileLock(f"{data_path}.lock"):
         fares = read_fares(data_path)
         provenance = data_summary(fares, data_path)
-    fares = attach_real_loads(fares, config, audit_path)
+    # Analyst readings in the local audit database only matter when the load feature is enabled.
+    # Otherwise training depends only on the committed raw data, config and seeds.
+    fares = attach_real_loads(fares, config, audit_path if config.use_load_in_fare_model else None)
     fares = fares.loc[fares["is_domestic_direct"] & fares[TARGET].gt(0) & fares["fare_class"].ne("unknown")]
     train, test, split = forward_split(fares)
     use_load, real_snapshots, reason = load_feature_gate(train, config)
