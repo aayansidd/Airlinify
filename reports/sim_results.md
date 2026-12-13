@@ -1,6 +1,6 @@
 # PIA simulated pricing policy comparison
 
-1,000 seeded **simulated** episodes sampled from 110 eligible PIA flights. Each flight contributes one baggage class, preferring no checked baggage. Each policy quotes once within the guardrails at the latest eligible public snapshot and holds that price through departure. The same random draws are shared across policies and sensitivity settings.
+1,000 seeded **simulated** episodes sampled from 169 eligible PIA flights. Each flight contributes one baggage class, preferring no checked baggage. Each policy quotes once within the guardrails at the latest eligible public snapshot and holds that price through departure. The same random draws are shared across policies and sensitivity settings.
 
 The served policy is **time_based** under the configured simulated demand assumptions.
 
@@ -8,10 +8,10 @@ The served policy is **time_based** under the configured simulated demand assump
 
 | Policy | Mean Simulated revenue (PKR) | Simulated revenue SD (PKR) | Mean Simulated load factor |
 | --- | ---: | ---: | ---: |
-| keep_current | 2,311,065.89 | 1,905,126.05 | 50.6% |
-| match_lowest | 2,104,419.17 | 1,570,057.41 | 57.3% |
-| market_index | 2,289,273.62 | 1,778,965.17 | 55.1% |
-| time_based | 2,317,053.41 | 1,813,862.40 | 54.5% |
+| keep_current | 1,378,772.37 | 1,641,659.13 | 31.4% |
+| match_lowest | 1,368,122.08 | 1,528,373.84 | 35.8% |
+| market_index | 1,446,579.75 | 1,708,312.30 | 32.7% |
+| time_based | 1,446,925.96 | 1,725,550.07 | 31.9% |
 
 Highest simulated mean revenue: **time_based**.
 
@@ -19,23 +19,23 @@ Highest simulated mean revenue: **time_based**.
 
 | Policy | Mean Simulated revenue (PKR) | Simulated revenue SD (PKR) | Mean Simulated load factor |
 | --- | ---: | ---: | ---: |
-| keep_current | 2,363,210.67 | 1,928,824.11 | 51.6% |
-| match_lowest | 2,070,770.14 | 1,571,088.54 | 56.3% |
-| market_index | 2,276,158.02 | 1,785,922.57 | 54.7% |
-| time_based | 2,308,115.69 | 1,820,509.02 | 54.3% |
+| keep_current | 1,431,672.21 | 1,669,165.66 | 32.4% |
+| match_lowest | 1,357,528.60 | 1,522,240.68 | 35.5% |
+| market_index | 1,476,011.68 | 1,722,144.63 | 33.3% |
+| time_based | 1,487,893.04 | 1,743,936.24 | 32.8% |
 
-Highest simulated mean revenue: **keep_current**.
+Highest simulated mean revenue: **time_based**.
 
 ## Sensitivity +30%
 
 | Policy | Mean Simulated revenue (PKR) | Simulated revenue SD (PKR) | Mean Simulated load factor |
 | --- | ---: | ---: | ---: |
-| keep_current | 2,247,897.30 | 1,867,664.67 | 49.5% |
-| match_lowest | 2,133,616.89 | 1,567,834.72 | 58.2% |
-| market_index | 2,302,402.33 | 1,772,972.77 | 55.4% |
-| time_based | 2,324,231.18 | 1,807,583.34 | 54.7% |
+| keep_current | 1,330,922.58 | 1,624,069.84 | 30.6% |
+| match_lowest | 1,376,831.74 | 1,533,554.13 | 36.1% |
+| market_index | 1,416,890.11 | 1,694,376.70 | 32.1% |
+| time_based | 1,403,959.27 | 1,705,806.18 | 31.1% |
 
-Highest simulated mean revenue: **time_based**.
+Highest simulated mean revenue: **market_index**.
 
 **Sensitivity outcome.** The best policy changes.
 
