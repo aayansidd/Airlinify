@@ -1,4 +1,4 @@
-﻿# Spot-checking scraped prices
+# Spot-checking scraped prices
 
 The fares in `data/raw/` were scraped from public Sastaticket listings. They have been checked against the workbooks, but not systematically against the live site. This sheet gives the team a quick, reproducible check.
 
