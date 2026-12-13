@@ -1,20 +1,41 @@
+﻿# Python
 .venv/
 .venv-v1/
 __pycache__/
-.pytest_cache/
 *.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
 
-/data/raw/*
-!/data/raw/.gitkeep
-!/data/raw/scrapes/
-/data/raw/scrapes/*
-!/data/raw/scrapes/.gitkeep
+# Secrets and keys (none are used by this project)
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+
+# Editors and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Excel lock files (raw data itself is tracked)
+~$*
+
+# Rebuilt by scripts\setup_and_run.bat
 /data/processed/*
 !/data/processed/.gitkeep
 /models/*
 !/models/.gitkeep
 
-/frontend/node_modules/
-/frontend/build/
-/dashboard/node_modules/
-/dashboard/dist/
+# Local audit logs and backups (contain analyst names and decisions)
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+/data/processed/backup/
+/data/demo/
+
+# Streamlit / Vite build output
+dashboard/node_modules/
+dashboard/dist/
