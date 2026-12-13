@@ -1,4 +1,4 @@
-﻿"""Terminal demo for the video: one success and two failures, readable at 1080p. Run it against demo mode."""
+"""Terminal demo for the video: one success and two failures, readable at 1080p. Run it against demo mode."""
 
 import argparse
 import json

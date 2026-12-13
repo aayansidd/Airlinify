@@ -1,4 +1,4 @@
-﻿"""Every load reading is labelled by its true source, in the API view and the terminal demo."""
+"""Every load reading is labelled by its true source, in the API view and the terminal demo."""
 
 import sys
 from datetime import datetime

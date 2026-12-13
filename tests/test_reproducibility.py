@@ -1,4 +1,4 @@
-﻿"""Reproducibility: the fingerprint ignores row order and studies ignore the local audit database."""
+"""Reproducibility: the fingerprint ignores row order and studies ignore the local audit database."""
 
 import inspect
 

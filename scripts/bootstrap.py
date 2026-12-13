@@ -1,4 +1,4 @@
-﻿"""Build every artifact the app needs from the committed raw data, rebuilding only what is out of date."""
+"""Build every artifact the app needs from the committed raw data, rebuilding only what is out of date."""
 
 import json
 import subprocess
@@ -36,24 +36,41 @@ def current_model() -> dict | None:
     return model if model["metadata"].get("data_hash") == digest else None
 
 
+def current_extra(path: Path, model: dict, digest: str) -> bool:
+    """Check that a derived study was built from the current fare model and archive."""
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return saved.get("model_version") == model["metadata"]["model_version"] and saved.get("data_hash") == digest
+
+
 def main() -> None:
-    run("1/4 Load and clean the raw fare data", "run_pipeline.py")
+    run("1/6 Load and clean the raw fare data", "run_pipeline.py")
     model = current_model()
     if model is None:
-        run("2/4 Train the fare model", "train_fare.py")
+        run("2/6 Train the fare model", "train_fare.py")
         model = current_model()
     else:
-        print("\n=== 2/4 Fare model is current, skipping ===")
+        print("\n=== 2/6 Fare model is current, skipping ===")
     config = load_config()
     digest = data_summary(read_fares(LONG_PATH), LONG_PATH)["data_hash"]
     if active_evaluation(POLICY_PATH, config, model, digest) is None:
-        run("3/4 Evaluate the pricing rules in the simulator", "evaluate_simulator.py")
+        run("3/6 Evaluate the pricing rules in the simulator", "evaluate_simulator.py")
     else:
-        print("\n=== 3/4 Rule evaluation is current, skipping ===")
+        print("\n=== 3/6 Rule evaluation is current, skipping ===")
     if all(active_study(scenario_path(STUDY_PATH, scenario), config, model, digest, scenario) for scenario in SCENARIO_LABELS):
-        print("\n=== 4/4 Policy study is current, skipping ===")
+        print("\n=== 4/6 Policy study is current, skipping ===")
+        rebuilt = False
     else:
-        run("4/4 Build the policy study (rules and Q-learning)", "train_rl.py")
+        run("4/6 Build the policy study (rules and Q-learning)", "train_rl.py")
+        rebuilt = True
+    for step, script, output in (("5/6 Paired uncertainty replay", "policy_uncertainty.py", "models/v2/policy_uncertainty.json"),
+                                 ("6/6 Demand-level sensitivity", "demand_sensitivity.py", "models/v2/demand_sensitivity.json")):
+        if rebuilt or not current_extra(ROOT / output, model, digest):
+            run(step, script)
+        else:
+            print(f"\n=== {step} is current, skipping ===")
     print("\nBootstrap finished. Artifacts are current.", flush=True)
 
 

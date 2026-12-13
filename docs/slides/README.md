@@ -1,4 +1,4 @@
-﻿# Slides
+# Slides
 
 Put the final 10-slide deck here as `Airlinify_slides.pptx` (and optionally a PDF export).
 

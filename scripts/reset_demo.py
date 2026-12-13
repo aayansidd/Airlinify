@@ -1,4 +1,4 @@
-﻿"""Restore a clean demo audit database so a recording never touches the real audit log.
+"""Restore a clean demo audit database so a recording never touches the real audit log.
 
 Empties every table (recommendations, decisions, manual and simulated load readings, scenario
 openings) instead of deleting the file, so it also works while the demo API is running.

@@ -1,4 +1,4 @@
-﻿# Raw fare data
+# Raw fare data
 
 These files are **public Sastaticket fare listings** collected by the project team for coursework (route ISB to KHI, one-way). They are included in this repository so the results can be reproduced. No ownership is claimed over the listings, they are removed on request, and they are for academic use only. The repository's MIT licence does not apply to them.
 

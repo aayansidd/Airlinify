@@ -20,7 +20,7 @@ def main() -> None:
     result = behaviour_grid(read_fares(), joblib.load(MODEL_PATH), load_config())
     table = compact_grid(result)
     context = (f"Observed market context {result['client_airline']} {result['flight_id']} on {result['route']}. "
-               f"Median PKR {result['market_median']:,.0f}. Limits PKR {result['floor']:,.0f}–{result['ceiling']:,.0f}. "
+               f"Median PKR {result['market_median']:,.0f}. Limits PKR {result['floor']:,.0f} to {result['ceiling']:,.0f}. "
                "Below and above market start at 90% and 110% of the median, rounded to PKR.")
     _write_text(REPORT, "\n".join([
         "# Recommendation behaviour", "", context, "", result["reading"], "",

@@ -1,4 +1,4 @@
-﻿"""Verify that the chronological holdout separates both date axes."""
+"""Verify that the chronological holdout separates both date axes."""
 
 import pandas as pd
 

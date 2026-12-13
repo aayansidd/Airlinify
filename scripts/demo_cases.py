@@ -1,4 +1,4 @@
-﻿"""Compute the three demo flights through the real API, using a throwaway audit database."""
+"""Compute the three demo flights through the real API, using a throwaway audit database."""
 
 import argparse
 import json

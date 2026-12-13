@@ -1,4 +1,4 @@
-﻿"""Demo safety: a leftover manual reading for a demo flight is caught, and a reset clears it."""
+"""Demo safety: a leftover manual reading for a demo flight is caught, and a reset clears it."""
 
 import sys
 from datetime import datetime
