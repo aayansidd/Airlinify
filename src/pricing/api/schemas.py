@@ -134,6 +134,7 @@ class SeatFactor(BaseModel):
     seats_remaining: int | None
     capacity: int | None
     source: Literal["dcs", "manual", "scraper", "simulated"]
+    source_label: str
     is_simulated: bool
     simulation_scenario: SimulationScenario | None = None
     simulation_scenario_label: str | None = None

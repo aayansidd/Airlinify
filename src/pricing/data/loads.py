@@ -8,6 +8,8 @@ from datetime import datetime
 import pandas as pd
 
 REAL_SOURCES = ("dcs", "manual")
+# Display names for each load source. Every screen and report uses these, so a reading is never mislabelled.
+SOURCE_LABELS = {"dcs": "DCS", "manual": "Manual", "scraper": "Scraper hint", "simulated": "Simulated"}
 LOAD_COLUMNS = ["seats_sold", "capacity", "seat_factor", "load_source", "load_asof_ts", "scraper_seats_left"]
 RAW_LOAD_COLUMNS = ["dcs_load", "seats_sold", "capacity", "seat_factor", "load_source", "load_asof_ts", "seats_left"]
 MISSING = {"", "-", "–", "—", "skipped", "n/a", "na", "none", "nan", "<na>"}

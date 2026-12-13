@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from src.pricing.config import PricingConfig, SeatFactorSettings
-from src.pricing.data.loads import LoadObservation, REAL_SOURCES
+from src.pricing.data.loads import LoadObservation, REAL_SOURCES, SOURCE_LABELS
 from src.pricing.sim.demand import SimulatorSettings
 from src.pricing.sim.opening_demand import opening_bookings
 from src.pricing.sim.scenarios import DEFAULT_SCENARIO, SCENARIO_LABELS, SimulationScenario
@@ -67,7 +67,8 @@ def seat_factor_view(reading: LoadObservation, capacity: int, days: float, confi
     return {
         "value": value, "seats_sold": completed.seats_sold, "capacity": completed.capacity,
         "seats_remaining": completed.capacity - completed.seats_sold if completed.seats_sold is not None and completed.capacity else None,
-        "source": reading.load_source, "is_simulated": reading.load_source == "simulated",
+        "source": reading.load_source, "source_label": SOURCE_LABELS[reading.load_source],
+        "is_simulated": reading.load_source == "simulated",
         "simulation_scenario": reading.simulation_scenario,
         "simulation_scenario_label": (SCENARIO_LABELS.get(reading.simulation_scenario, "Original Phase 6.5")
                                       if reading.load_source == "simulated" else None),

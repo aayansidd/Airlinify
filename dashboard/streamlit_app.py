@@ -14,6 +14,7 @@ from streamlit.errors import StreamlitAPIException
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.pricing.audit.log import REJECT_REASONS
+from src.pricing.data.loads import SOURCE_LABELS
 from src.pricing.recommend.behaviour import DAYS, POSITIONS, compact_grid
 from src.pricing.rl.policy import POLICY_LABELS
 from src.pricing.sim.scenarios import DEFAULT_SCENARIO, SCENARIO_LABELS, SimulationScenario
@@ -24,7 +25,7 @@ REVIEW_VIEWS = ["Review queue", "Decision history"]
 STATUSES = {"pending": "Pending", "accepted": "Accepted", "edited": "Edited", "rejected": "Rejected"}
 STATUS_COLORS = {"Pending": "orange", "Accepted": "green", "Edited": "blue", "Rejected": "red"}
 FLAGS = {"over": "Over market", "under": "Under market", "in_line": "In line", "unbenchmarked": "No rival benchmark"}
-LOAD_LABELS = {"dcs": "DCS", "manual": "Manual", "scraper": "Scraper hint", "simulated": "Simulated"}
+LOAD_LABELS = SOURCE_LABELS
 PACE_LABELS = {"ahead": "Ahead", "on_pace": "On pace", "behind": "Behind"}
 LOAD_HELP = "Seat factor, also called load factor, is seats sold divided by capacity. DCS and Manual readings override Simulated estimates."
 PACE_HELP = "Pace compares the current seat factor with the assumed booking curve at this time. Ahead and Behind mean the gap exceeds the configured threshold."

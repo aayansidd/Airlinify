@@ -30,6 +30,11 @@ def show_request(method: str, path: str, body: dict | None = None) -> None:
             print(f">   {key}: {value}")
 
 
+def seat_line(seat: dict) -> str:
+    """Describe a seat-factor reading with its true source (DCS, Manual, Scraper hint or Simulated)."""
+    return f"{seat['value']:.1%} vs {seat['expected_at_this_point']:.1%} expected ({seat['source_label']})"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-real", action="store_true", help="Run even if the API is not using the demo database.")
@@ -63,7 +68,7 @@ def main() -> int:
     print(f"  Recommended   {money(advice['recommended_price'])}  ({advice['action']}, {advice['change_pct']:+.2f}%)")
     print(f"  Guardrails    {money(advice['guardrails']['floor'])} to {money(advice['guardrails']['ceiling'])}")
     print(f"  Rule used     {advice['policy_used']}")
-    print(f"  Seat factor   {seat['value']:.1%} vs {seat['expected_at_this_point']:.1%} expected (Simulated)")
+    print(f"  Seat factor   {seat_line(seat)}")
     print(f"  Pace          {seat['pace']}")
     print("  Why:")
     for line in textwrap.wrap(advice["seat_factor_explanation"], 58):
