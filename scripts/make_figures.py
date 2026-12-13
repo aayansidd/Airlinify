@@ -131,6 +131,47 @@ def demand(sensitivity: dict) -> None:
     save(figure, "demand_sensitivity.png")
 
 
+def training_curve(config, fares, model) -> None:
+    """Replay the seeded Q-learning training (same code path) and plot mean reward per 1,000 episodes."""
+    from datetime import date
+
+    from src.pricing.recommend.seat_factor import demand_profile
+    from src.pricing.rl import evaluate as ev
+    from src.pricing.rl.qlearn import Q_SHAPE, greedy_action
+    from src.pricing.rl.policy import Q_TABLE_PATH
+    from src.pricing.sim.env import PRICE_CHANGES
+    from src.pricing.sim.evaluate import eligible_quotes
+
+    sim, rl = demand_profile(config), config.rl
+    quotes = eligible_quotes(fares, model, config)
+    train, _, _ = ev.split_quotes(quotes, date.fromisoformat(model["metadata"]["split"]["departure_cutoff"]))
+    openings, _ = ev.evaluation_openings(quotes, config, sim, fares, "baseline")
+    train_seed, action_seed, _, _ = np.random.SeedSequence(sim.seed).spawn(4)
+    rng, table, rewards = np.random.default_rng(action_seed), np.zeros(Q_SHAPE), []
+    for i, env in enumerate(ev._training_episodes(train, config, sim, train_seed, openings)):
+        progress = min(1, i / max(1, rl.training_episodes - 1))
+        epsilon = (1 - progress) * rl.initial_exploration + progress * rl.final_exploration
+        state, _ = env.reset()
+        total = 0.0
+        while state is not None:
+            action = int(rng.integers(len(PRICE_CHANGES))) if rng.random() < epsilon else greedy_action(table, state)
+            following, reward, _, _, _ = env.step(action)
+            target = reward if following is None else reward + rl.discount * table[following].max()
+            table[state][action] += rl.learning_rate * (target - table[state][action])
+            state, total = following, total + reward
+        rewards.append(total)
+    if not np.array_equal(table, np.load(ROOT / Q_TABLE_PATH)):
+        raise SystemExit("The replayed Q-table differs from models/v2/q_table_varied_seat_factor.npy. Rebuild the study first.")
+    blocks = np.array(rewards).reshape(-1, 1000).mean(axis=1) / 1e3
+    figure, axis = plt.subplots(figsize=(12, 6.5))
+    axis.plot(range(1, len(blocks) + 1), blocks, marker="o", lw=3, ms=10, color=GREEN)
+    axis.set(xlabel="Training block (1,000 episodes each; exploration falls from 1.00 to 0.05)",
+             ylabel="Simulated revenue per\nepisode (PKR thousands)",
+             title="Q-learning training reward (baseline scenario, training flights)")
+    axis.set_ylim(0, blocks.max() * 1.2)
+    save(figure, "q_learning_training_curve.png")
+
+
 def main() -> None:
     model = joblib.load(ROOT / MODEL_PATH)
     pipeline()
@@ -138,6 +179,7 @@ def main() -> None:
     revenue(json.loads((ROOT / "models/v2/varied_seat_factor_policy.json").read_text(encoding="utf-8")))
     behaviour(read_fares(), model, load_config())
     demand(json.loads((ROOT / "models/v2/demand_sensitivity.json").read_text(encoding="utf-8")))
+    training_curve(load_config(), read_fares(), model)
 
 
 if __name__ == "__main__":

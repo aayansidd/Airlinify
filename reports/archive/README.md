@@ -7,3 +7,5 @@ EXAMINER_REPORT_2026-12-13.md is the internal pre-hardening audit of commit 20c1
 check_price_curve.py is the Phase 6 script that produced seat_factor_curve.md. It is archived with its output and is not part of the current workflow.
 
 demo_walkthrough.md is the Phase 7 demo script. It quotes the superseded LightGBM result (PKR 2,150) and the old claim that seat factor led every comparison. It is replaced by docs/DEMO_SCRIPT.md.
+
+q_learning_training_curve_pre_fix.png was drawn before the policy study stopped reading the local audit database. The current curve is reports/figures/q_learning_training_curve.png.
