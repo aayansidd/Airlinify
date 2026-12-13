@@ -82,21 +82,46 @@ def model_features(fares: pd.DataFrame, use_load: bool = False) -> pd.DataFrame:
     return frame[FEATURES + ([REAL_FEATURE] if use_load else [])]
 
 
-def _lookup_medians(train: pd.DataFrame, test: pd.DataFrame, columns: list[str]) -> pd.Series:
-    medians = train.groupby(columns, observed=True)[TARGET].median()
-    keys = pd.MultiIndex.from_frame(test[columns])
-    return pd.Series(medians.reindex(keys).to_numpy(), index=test.index)
+LEAD_BANDS = [0, 3, 7, 14, np.inf]
+BASELINE_NAME = "Airline A- baggage A- lead-time median"
+SIMPLE_BASELINE_NAME = "Airline A- baggage median"
+
+
+def _lead_band(days: pd.Series) -> pd.Series:
+    """Bucket days to departure; -1 marks values outside the bands."""
+    return pd.cut(days, LEAD_BANDS, right=False).cat.codes
+
+
+class MedianBaseline:
+    """Training medians by airline, baggage class and lead-time band, with fallbacks."""
+
+    def fit(self, train: pd.DataFrame) -> "MedianBaseline":
+        keyed = train.assign(lead_band=_lead_band(train["days_to_departure"]))
+        self.by_class = train.groupby(BASE_GROUP, observed=True)[TARGET].median()
+        self.by_band = keyed.groupby(BASE_GROUP + ["lead_band"], observed=True)[TARGET].median()
+        self.by_airline = train.groupby("airline")[TARGET].median()
+        self.overall = float(train[TARGET].median())
+        return self
+
+    def _lookup(self, medians: pd.Series, frame: pd.DataFrame, columns: list[str]) -> pd.Series:
+        keys = pd.MultiIndex.from_frame(frame[columns])
+        return pd.Series(medians.reindex(keys).to_numpy(), index=frame.index)
+
+    def predict_simple(self, test: pd.DataFrame) -> pd.Series:
+        """Median by airline and baggage class."""
+        ordinary = self._lookup(self.by_class, test, BASE_GROUP)
+        return ordinary.fillna(test["airline"].map(self.by_airline)).fillna(self.overall)
+
+    def predict(self, test: pd.DataFrame) -> pd.Series:
+        """Median by airline, baggage class and lead-time band."""
+        keyed = test.assign(lead_band=_lead_band(test["days_to_departure"]))
+        return self._lookup(self.by_band, keyed, BASE_GROUP + ["lead_band"]).fillna(self.predict_simple(test))
 
 
 def baseline_predictions(train: pd.DataFrame, test: pd.DataFrame) -> dict[str, pd.Series]:
     """Predict training medians by carrier, baggage class, and optional lead-time band."""
-    ordinary = _lookup_medians(train, test, BASE_GROUP)
-    airline = test["airline"].map(train.groupby("airline")[TARGET].median())
-    ordinary = ordinary.fillna(airline).fillna(train[TARGET].median())
-    train = train.assign(lead_band=pd.cut(train["days_to_departure"], [0, 3, 7, 14, np.inf], right=False))
-    test = test.assign(lead_band=pd.cut(test["days_to_departure"], [0, 3, 7, 14, np.inf], right=False))
-    bucketed = _lookup_medians(train, test, BASE_GROUP + ["lead_band"]).fillna(ordinary)
-    return {"Airline × baggage median": ordinary, "Airline × baggage × lead-time median": bucketed}
+    baseline = MedianBaseline().fit(train)
+    return {SIMPLE_BASELINE_NAME: baseline.predict_simple(test), BASELINE_NAME: baseline.predict(test)}
 
 
 def _fit(train: pd.DataFrame, use_load: bool = False) -> TransformedTargetRegressor:
@@ -145,6 +170,9 @@ def _report(metadata: dict) -> str:
         f"Separate departure and scrape windows leave {split['unused_rows']:,} observations outside both partitions.",
         "",
         f"Lowest overall holdout MAE was **{winner['model']}** at PKR {winner['mae_pkr']:,.2f}.",
+        f"**Served fare model (guardrails, recommender and simulator): {metadata['served_model']}.** "
+        "It is the candidate with the lowest overall holdout MAE. LightGBM is trained and reported but is served only if it wins. "
+        "The feature-importance plot describes LightGBM.",
         f"Real seat-factor feature: **{metadata['load_feature']['reason']}**. "
         f"{metadata['load_feature']['snapshots']} distinct real training snapshots were available against a minimum of {metadata['load_feature']['minimum']}. "
         "Only DCS and manual readings known by each fare scrape are eligible. A count needs reported or configured capacity. "
@@ -201,11 +229,15 @@ def train_fare_model(
     predictions = baseline_predictions(train, test)
     estimator = _fit(train, use_load)
     predictions["LightGBM"] = pd.Series(estimator.predict(model_features(test, use_load)), index=test.index)
+    # The served model is the candidate with the lowest overall holdout MAE (LightGBM only wins if it earns it).
+    held_out = {name: mean_absolute_error(test[TARGET], predicted) for name, predicted in predictions.items()}
+    served = min(held_out, key=held_out.get)
+    served_key = "lightgbm" if served == "LightGBM" else "baseline"
     if split["scrape_cutoff"]:
         print("Multiple scrape days: the time signal is no longer single-day. Evaluation holds out later scrapes and departures.")
     else:
         print("Single eligible scrape day: days_to_departure is confounded with departure date.")
-    model_version = f"fare-v2-{provenance['data_hash'][:12]}-{provenance['scrape_days']}d"
+    model_version = f"fare-v2-{provenance['data_hash'][:12]}-{provenance['scrape_days']}d-{served_key}"
     if use_load:
         joined = fares[[MATCHED_LOAD, REAL_FEATURE]].to_csv(index=False).encode()
         model_version += f"-load-{hashlib.sha256(joined).hexdigest()[:8]}"
@@ -214,6 +246,7 @@ def train_fare_model(
         "data_hash": provenance["data_hash"],
         "scrape_days": provenance["scrape_days"],
         "split": split,
+        "served_model": served,
         "metrics": _score(test, predictions),
         "features": FEATURES + ([REAL_FEATURE] if use_load else []),
         "load_feature": {"enabled": use_load, "reason": reason, "snapshots": real_snapshots, "minimum": config.min_real_load_snapshots},
@@ -225,7 +258,7 @@ def train_fare_model(
     report_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=model_path.parent) as stage:
         staged = Path(stage)
-        joblib.dump({"estimator": estimator, "metadata": metadata}, staged / model_path.name)
+        joblib.dump({"estimator": estimator, "baseline": MedianBaseline().fit(train), "metadata": metadata}, staged / model_path.name)
         (staged / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         (staged / report_path.name).write_text(_report(metadata), encoding="utf-8")
         figure.savefig(staged / plot_path.name, dpi=150)
@@ -238,7 +271,11 @@ def predict_expected_fare(features: dict, model: dict | None = None) -> float:
     """Predict a positive PKR fare from airline, baggage, departure, and lead time."""
     model = joblib.load(MODEL_PATH) if model is None else model
     use_load = REAL_FEATURE in model["metadata"].get("features", [])
-    prediction = float(model["estimator"].predict(model_features(pd.DataFrame([features]), use_load))[0])
+    frame = pd.DataFrame([features])
+    if model["metadata"].get("served_model") == BASELINE_NAME:
+        prediction = float(model["baseline"].predict(frame).iloc[0])
+    else:
+        prediction = float(model["estimator"].predict(model_features(frame, use_load))[0])
     if not np.isfinite(prediction) or prediction <= 0:
         raise ValueError("Fare model did not produce a positive fare")
     return prediction

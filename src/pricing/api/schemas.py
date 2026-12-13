@@ -192,3 +192,5 @@ class BulkDecisionRequest(BaseModel):
     recommendation_ids: list[str] = Field(min_length=1, max_length=1000)
     analyst: str = Field(min_length=1, max_length=100)
     confirmed: Literal[True]
+    # "eligible" keeps the configured change threshold; "all_pending" accepts every pending guardrailed price.
+    scope: Literal["eligible", "all_pending"] = "eligible"

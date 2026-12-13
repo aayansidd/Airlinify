@@ -127,6 +127,7 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         assert client.get("/health").json() == {"status": "ok", "model_version": "fixture"}
         data_info = client.get("/data-info").json()
         assert data_info["model_stale"] and data_info["scrape_days"] == 1
+        assert data_info["policy_study_current"] is False
         joblib.dump({"estimator": estimator, "metadata": {
             "model_version": "fixture-refreshed", "data_hash": data_info["data_hash"],
         }}, model_path)
@@ -184,6 +185,12 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
             "recommendation_ids": [advice["recommendation_id"]], "analyst": "Fixture analyst", "confirmed": True,
         }).status_code == 422
         assert len(client.get("/decisions").json()) == 3
+        accepted = client.post("/decisions/bulk", json={
+            "recommendation_ids": [advice["recommendation_id"]], "analyst": "Fixture analyst", "confirmed": True,
+            "scope": "all_pending",
+        })
+        assert accepted.status_code == 201 and accepted.json()[0]["final_price"] == advice["recommended_price"]
+        assert len(client.get("/decisions").json()) == 4
         assert client.get("/model-info").json()["simulator"]["is_simulated"]
 
         table = np.zeros(Q_SHAPE)
@@ -232,7 +239,7 @@ def test_client_day_can_be_reviewed_and_audited(tmp_path):
         pd.concat([current_fares, dcs.to_frame().T], ignore_index=True).to_csv(fares_path, index=False)
         imported = client.post("/recommend", json=body).json()["seat_factor"]
         assert (imported["source"], imported["value"], imported["seats_remaining"]) == ("dcs", .75, 30)
-        assert len(client.get("/decisions").json()) == 3
+        assert len(client.get("/decisions").json()) == 4
 
     other_config = tmp_path / "airblue.yaml"
     other_config.write_text(load_config().model_copy(update={"client_airline": "Airblue"}).model_dump_json(), encoding="utf-8")

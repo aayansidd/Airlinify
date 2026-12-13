@@ -65,6 +65,7 @@ def record_recommendation(path: Path, flight: dict, advice: dict) -> str:
 def _append_decision(
     db: sqlite3.Connection, client_airline: str, recommendation_id: str, analyst: str, decision: str,
     final_price: int | None, note: str | None, reason: str | None, bulk_threshold: float | None = None,
+    bulk: bool = False,
 ) -> dict:
     row = db.execute("SELECT flight, advice FROM recommendations WHERE id = ?", (recommendation_id,)).fetchone()
     if row is None or json.loads(row[0])["airline"] != client_airline:
@@ -74,9 +75,9 @@ def _append_decision(
         "SELECT id, decision FROM decisions WHERE recommendation_id = ? ORDER BY id DESC LIMIT 1", (recommendation_id,)
     ).fetchone()
     bounds = advice["guardrails"]
+    if (bulk or bulk_threshold is not None) and previous and previous[1] != "pending":
+        raise ValueError("Bulk review is limited to pending recommendations. Refresh the review list.")
     if bulk_threshold is not None:
-        if previous and previous[1] != "pending":
-            raise ValueError("Bulk review is limited to pending recommendations. Refresh the review list.")
         difference = 100 * abs(advice["recommended_price"] - advice["current_price"])
         if advice["action"] != "hold" and difference > bulk_threshold * advice["current_price"]:
             raise ValueError(f"Bulk review is limited to holds or changes of at most {bulk_threshold:g}%.")
@@ -120,12 +121,18 @@ def record_decision(
         return _append_decision(db, client_airline, recommendation_id, analyst, decision, final_price, note, reason)
 
 
-def bulk_accept(path: Path, client_airline: str, identities: list[str], analyst: str, threshold: float) -> list[dict]:
-    """Apply all eligible pending prices atomically, or roll back the batch."""
+def bulk_accept(
+    path: Path, client_airline: str, identities: list[str], analyst: str, threshold: float | None,
+) -> list[dict]:
+    """Apply pending prices atomically, or roll back the batch.
+
+    A threshold limits the batch to holds and small changes. Without one, every pending
+    recommendation is accepted at its guardrailed price.
+    """
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         return [
-            _append_decision(db, client_airline, identity, analyst, "accepted", None, None, None, threshold)
+            _append_decision(db, client_airline, identity, analyst, "accepted", None, None, None, threshold, bulk=True)
             for identity in identities
         ]
 

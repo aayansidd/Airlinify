@@ -36,3 +36,7 @@ def test_old_rows_survive_additive_migration_and_bulk_review_is_atomic(tmp_path)
     assert saved[0]["final_price"] == 30_000
     with pytest.raises(ValueError, match="pending"):
         bulk_accept(path, "PIA", [hold], "Analyst", 3)
+    with pytest.raises(ValueError, match="pending"):
+        bulk_accept(path, "PIA", [large, hold], "Analyst", None)
+    accepted = bulk_accept(path, "PIA", [large], "Analyst", None)
+    assert accepted[0]["final_price"] == 32_400

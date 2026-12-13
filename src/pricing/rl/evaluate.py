@@ -138,6 +138,7 @@ def _evaluate(quotes: list[FareQuote], config: PricingConfig, sim: SimulatorSett
         samples = {policy: np.asarray(rows) for policy, rows in outcomes.items()}
         policies = [
             {"policy": policy, "mean_revenue": float(values[:, 0].mean()), "std_revenue": float(values[:, 0].std()),
+             "se_revenue": float(values[:, 0].std(ddof=1) / np.sqrt(len(values))), "episodes": int(len(values)),
              "mean_seats": float(values[:, 1].mean()), "mean_load_factor": float(values[:, 2].mean())}
             for policy, values in samples.items()
         ]
@@ -218,18 +219,18 @@ def _report(studies: dict, config: PricingConfig) -> str:
         "Timely DCS or Manual readings take priority. The flat multiplier is retuned on separate flights within each scenario. "
         "Q-learning has seat factor and pace in its state and was retrained for each scenario. It serves only if it beats all comparators at all three sensitivities. "
         "Random is a control. Guardrails apply throughout. Revenue counts simulated receipts on new bookings before expenses.", "",
-        "[Simulated policy plot](seat_factor_variation.png) · [Behaviour test](recommendation_behaviour.md) · [Previous Phase 6.5 comparison](seat_factor_results.md)", "",
+        "[Simulated policy plot](seat_factor_variation.png) · [Behaviour test](recommendation_behaviour.md)", "",
     ]
     for scenario, study in studies.items():
         for variant in study["variants"]:
             lines += [f"### {SCENARIO_LABELS[scenario]} · {variant['label']}", "",
-                      "| Policy | Mean Simulated revenue (PKR) | Simulated revenue SD | Mean Simulated seats at departure | Mean Simulated seat factor |",
-                      "| --- | ---: | ---: | ---: | ---: |"]
+                      "| Policy | Mean Simulated revenue (PKR) | Standard error (PKR) | Simulated revenue SD | Mean Simulated seats at departure | Mean Simulated seat factor |",
+                      "| --- | ---: | ---: | ---: | ---: | ---: |"]
             for row in sorted(variant["policies"], key=lambda item: -item["mean_revenue"]):
                 policy = POLICY_LABELS[row["policy"]]
                 if row["policy"] == "fixed_multiplier":
                     policy += f" ({study['fixed_multiplier']:.2f}×)"
-                lines.append(f"| {policy} | {row['mean_revenue']:,.0f} | {row['std_revenue']:,.0f} | {row['mean_seats']:.1f} | {row['mean_load_factor']:.1%} |")
+                lines.append(f"| {policy} | {row['mean_revenue']:,.0f} | {row['se_revenue']:,.0f} | {row['std_revenue']:,.0f} | {row['mean_seats']:.1f} | {row['mean_load_factor']:.1%} |")
             lines.append("")
     return "\n".join(lines)
 

@@ -141,18 +141,21 @@ def create_app(
             model = read_model()
             metadata = model["metadata"]
             _, study, fallback, table = policies(model, simulation_scenario)
+            policy_current = study is not None
             policy_version = f"rl:{study['q_table_sha256']}" if table is not None else f"baseline:{fallback}"
             if fallback == "fixed_multiplier" and table is None:
                 policy_version += f":{study['fixed_multiplier']}"
         except HTTPException:
             metadata = {}
             policy_version = None
+            policy_current = None
         return {
             **summary, "last_refreshed": last_refreshed,
             "model_version": metadata.get("model_version"),
             "model_stale": metadata.get("data_hash") != summary["data_hash"],
             "pending_raw_files": pending,
             "policy_version": policy_version,
+            "policy_study_current": policy_current,
             "load_version": manual_load_version(audit_path),
             "simulation_scenario": simulation_scenario,
         }
@@ -425,7 +428,8 @@ def create_app(
         try:
             return bulk_accept(
                 audit_path, settings.client_airline, list(dict.fromkeys(payload.recommendation_ids)),
-                payload.analyst, settings.workflow.bulk_change_threshold_pct,
+                payload.analyst,
+                settings.workflow.bulk_change_threshold_pct if payload.scope == "eligible" else None,
             )
         except LookupError as error:
             raise HTTPException(404, str(error)) from error
