@@ -147,4 +147,4 @@ Reasons shown to the analyst:
 
 ## 8. Tests
 
-- Tests passing: **54**
+- Tests passing: **65**
