@@ -251,11 +251,13 @@ AGENTS.md, CLAUDE.md, PROJECT_SPEC.md   the project specification used to guide 
 
 ## Team and contributions
 
+Proposed split, to be confirmed by each member.
+
 | Member | Reg. number | Role and modules |
 | --- | --- | --- |
-| Sabeeh Ahmad | 554151 | `[ROLE AND MODULES: to be confirmed by Sabeeh]` |
-| Aayan Siddiqui | 570014 | `[ROLE AND MODULES: to be confirmed by Aayan]` |
-| Shivam Kumar | 555585 | `[ROLE AND MODULES: to be confirmed by Shivam]` |
+| Sabeeh Ahmad | 554151 | Pricing rule and guardrails, demand simulator and policy comparison, README, docs and viva Q&A |
+| Aayan Siddiqui | 570014 | Data collection and cleaning, fare model |
+| Shivam Kumar | 555585 | API and audit log, dashboard and demo scripts, Q-learning |
 
 Details and suggested module owners: [docs/CONTRIBUTIONS.md](docs/CONTRIBUTIONS.md).
 
