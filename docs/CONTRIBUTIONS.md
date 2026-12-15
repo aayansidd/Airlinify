@@ -1,6 +1,6 @@
 # Team contributions
 
-Proposed split, to be confirmed by each member. Each member confirms their row by committing it under their own name.
+Each member commits their own row under their own name.
 
 | Member | Reg. number | Modules owned | What they can explain in the viva |
 | --- | --- | --- | --- |

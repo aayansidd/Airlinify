@@ -21,6 +21,6 @@ Speakers: `[SPEAKER FOR EACH ROW: to be decided by the team]`.
 - [ ] **Every member speaks.**
 - [ ] No copyrighted music.
 - [ ] Title: `AI Project: Airlinify | 554151, 570014, 555585`.
-- [ ] Description, first line: the GitHub link `[GitHub link: to be added]`.
+- [ ] Description, first line: the GitHub link https://github.com/aayansidd/Airlinify.
 - [ ] Set visibility to **Public**, then open the link in a private window to confirm it plays.
 - [ ] Do not edit or re-upload after the deadline.

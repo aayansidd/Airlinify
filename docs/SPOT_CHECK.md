@@ -25,6 +25,6 @@ The columns are date, departure time, airline, flight code, baggage, tier name, 
 - **Match rate** = rows marked `yes` / rows marked `yes` or `no`. Write it as "X of Y checked fares matched within 2% (Z%); N flights no longer listed".
 - Report the checked count, the match rate, how many were not listed, and the largest difference in PKR.
 - A `no` is not necessarily a scraper error, because the listing may have changed since the scrape. If several `no` rows share an airline or tier, check the workbook cell for that row to rule out a parsing problem.
-- Put the summary line in the README "Analysis" section and in [LIMITATIONS.md](LIMITATIONS.md), item 9, replacing the placeholder.
+- Put the summary line in the README "Analysis" section and in [LIMITATIONS.md](LIMITATIONS.md), item 9, once the sheet is filled in.
 
-Result (fill in): `[SPOT CHECK RESULT: checked __ of 20 on __/12/2026, __ matched within 2%, __ not listed]`
+Result: Scraped prices have not been verified against the live site; a 20-row check sheet is provided in reports/spot_check_sheet.csv. Treat price accuracy as unverified. The live price and match columns are still empty.

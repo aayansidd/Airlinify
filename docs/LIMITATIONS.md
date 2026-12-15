@@ -28,6 +28,6 @@ Every number here is from [NUMBERS.md](NUMBERS.md).
    - The days-to-departure effect is observational and confounded with departure and scrape dates.
    - Airline and baggage allowance are intertwined.
 8. **Foreign and connecting itineraries are excluded.** The workbooks have no stop counts, so the domestic carrier list stands in for "direct". Foreign carriers are not modelled.
-9. **Prices are listings, not sales, and are barely verified.** The scraped prices have been checked against the workbooks but only on a small sample against the live site. See [SPOT_CHECK.md](SPOT_CHECK.md). Result: `[SPOT CHECK RESULT: to be filled in by the team]`.
+9. **Prices are listings, not sales, and are barely verified.** The scraped prices have been checked against the workbooks only. Scraped prices have not been verified against the live site; a 20-row check sheet is provided in reports/spot_check_sheet.csv. Treat price accuracy as unverified. See [SPOT_CHECK.md](SPOT_CHECK.md).
 10. **The fare model cannot use seat factor yet.** The optional `real_seat_factor` feature stays off until 200 distinct real load snapshots exist (`min_real_load_snapshots`). Today there are none in the committed data.
 11. **The rule is hand-tuned and advisory.** Thresholds and steps are not learned. Recommendations are never published automatically, and an analyst must accept, edit or reject each one.

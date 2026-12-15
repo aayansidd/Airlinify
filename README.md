@@ -1,7 +1,8 @@
 # Airlinify: advisory fare pricing for an airline revenue team
 
 AI course project. Team: Sabeeh Ahmad (554151), Aayan Siddiqui (570014), Shivam Kumar (555585).
-Video: `[YouTube link: to be added by the team]`.
+Repository: https://github.com/aayansidd/Airlinify
+Video: link to be added after upload
 
 ## Summary
 
@@ -135,7 +136,7 @@ How the served rule reacts to pace, seat factor and market position:
 - the evaluation is partly circular;
 - one route, one client and 20 scrape days;
 - foreign and connecting itineraries are excluded;
-- prices are listings, not sales, and are only spot-checked on a small sample (see [docs/SPOT_CHECK.md](docs/SPOT_CHECK.md); result: `[SPOT CHECK RESULT: to be filled in by the team]`);
+- prices are listings, not sales, and have not been verified against the live site; a 20-row check sheet is provided in `reports/spot_check_sheet.csv` (see [docs/SPOT_CHECK.md](docs/SPOT_CHECK.md)), so treat price accuracy as unverified;
 - the fare model cannot use seat factor until 200 real load snapshots exist.
 
 **Improvements**
@@ -201,7 +202,7 @@ To restart later without reinstalling, run `scripts\start_all.bat`.
 .venv\Scripts\python.exe scripts\submission_check.py
 ```
 
-- The suite has 54 tests and runs in a few seconds. It covers data loading, the leakage-safe split, served-model selection, the API workflow and audit log, simulator invariants, the RL environment and gate, source labels, demo safety, reproducibility and the NUMBERS check.
+- The suite has 65 tests and runs in a few seconds. It covers data loading, the leakage-safe split, served-model selection, the API workflow and audit log, simulator invariants, the RL environment and gate, source labels, demo safety, reproducibility and the NUMBERS check.
 - `make_numbers.py --check` fails if `docs/NUMBERS.md` no longer matches the artifacts.
 - `submission_check.py` prints PASS, FAIL or SKIP for each submission requirement.
 
@@ -251,7 +252,7 @@ AGENTS.md, CLAUDE.md, PROJECT_SPEC.md   the project specification used to guide 
 
 ## Team and contributions
 
-Proposed split, to be confirmed by each member.
+Each member commits their own row under their own name.
 
 | Member | Reg. number | Role and modules |
 | --- | --- | --- |
@@ -259,7 +260,7 @@ Proposed split, to be confirmed by each member.
 | Aayan Siddiqui | 570014 | Data collection and cleaning, fare model |
 | Shivam Kumar | 555585 | API and audit log, dashboard and demo scripts, Q-learning |
 
-Details and suggested module owners: [docs/CONTRIBUTIONS.md](docs/CONTRIBUTIONS.md).
+Details and module owners: [docs/CONTRIBUTIONS.md](docs/CONTRIBUTIONS.md).
 
 ## Credits and references
 
